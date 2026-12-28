@@ -1,0 +1,141 @@
+http:
+  enabled: false
+
+input:
+  http_server:
+    address: 127.0.0.1:8004
+    path: /
+    allowed_verbs:
+      - GET
+    timeout: 30s
+    sync_response:
+      status: "200"
+      headers:
+        Content-Type: application/json
+
+pipeline:
+  processors:
+    - cache:
+        resource: redis_store
+        operator: get
+        key: smartprocure:platform:4:products
+    - catch:
+        - sql_raw:
+            driver: postgres
+            dsn: postgres://${PGUSER:postgres}:${PGPASSWORD:postgres}@${PGHOST:127.0.0.1}:${PGPORT:5432}/${PGDATABASE:SmartProcure}?sslmode=disable
+            query: |
+              SELECT
+                la.listing_id,
+                la.pincode_id,
+                pc.pincode,
+                c.city_id,
+                c.city_name,
+                s.state_id,
+                s.state_name,
+                pl.platform_id,
+                pf.platform_name,
+                pf.platform_type_id,
+                pt.type_name AS platform_type,
+                pl.platform_sku,
+                pl.product_url,
+                pl.image_url,
+                p.product_id,
+                p.product_name,
+                p.brand_id,
+                b.brand_name,
+                p.category_id,
+                cat.category_name,
+                p.quantity,
+                u.unit_id,
+                u.unit_name,
+                la.availability_status_id
+              FROM listing_availability la
+              JOIN product_listings pl ON la.listing_id = pl.listing_id
+              JOIN platforms pf ON pl.platform_id = pf.platform_id
+              LEFT JOIN platform_types pt ON pf.platform_type_id = pt.platform_type_id
+              JOIN products p ON pl.product_id = p.product_id
+              LEFT JOIN brands b ON p.brand_id = b.brand_id
+              LEFT JOIN categories cat ON p.category_id = cat.category_id
+              JOIN units u ON p.unit_id = u.unit_id
+              JOIN pincodes pc ON la.pincode_id = pc.pincode_id
+              LEFT JOIN cities c ON pc.city_id = c.city_id
+              LEFT JOIN states s ON c.state_id = s.state_id
+              WHERE pl.platform_id = 4
+              ORDER BY la.listing_id, la.pincode_id;
+        - unarchive:
+            format: json_array
+        - mapping: |
+            let ts = now()
+            let init_price = ((5000 + random_int(min: 0, max: 35000)).round() / 100)
+            root = this
+            root.initial_price = $init_price
+            root.previous_price = $init_price
+            root.price = $init_price
+            root.price_change = 0.0
+            root.price_direction = "unchanged"
+            root.available_quantity = random_int(min: 30, max: 200)
+            root.observed_at = $ts
+        - archive:
+            format: json_array
+        - cache:
+            resource: redis_store
+            operator: set
+            key: smartprocure:platform:4:products
+            value: ${! content().string() }
+    - unarchive:
+        format: json_array
+    - mapping: |
+        let ts = now()
+        let cur_price = this.price.number()
+        let init_price = this.initial_price.number()
+        let should_change = random_int(min: 1, max: 100) <= 35
+        let pct = (random_int(min: 0, max: 600) - 300) / 10000
+        let candidate = if $should_change { (($cur_price * (1 + $pct)) * 100).round() / 100 } else { $cur_price }
+        let lower = (($init_price * 0.75) * 100).round() / 100
+        let upper = (($init_price * 1.25) * 100).round() / 100
+        let new_price = if $candidate < $lower { $lower } else if $candidate > $upper { $upper } else { $candidate }
+        let diff = (($new_price - $cur_price) * 100).round() / 100
+        let direction = if $diff > 0 { "increase" } else if $diff < 0 { "decrease" } else { "unchanged" }
+
+        let cur_stock = this.available_quantity.number()
+        let stock_change = random_int(min: 1, max: 100) <= 30
+        let dec = $cur_stock - random_int(min: 1, max: 10)
+        let new_stock = if $stock_change {
+          if $cur_stock <= 5 {
+            $cur_stock + random_int(min: 50, max: 200)
+          } else if $dec < 0 {
+            0
+          } else {
+            $dec
+          }
+        } else { $cur_stock }
+
+        let status_id = if $new_stock <= 0 { 3 } else if $new_stock <= 10 { 2 } else { 1 }
+
+        root = this
+        root.event_id = uuid_v4()
+        root.previous_price = $cur_price
+        root.price = $new_price
+        root.price_change = $diff
+        root.price_direction = $direction
+        root.available_quantity = $new_stock
+        root.availability_status_id = $status_id
+        root.observed_at = $ts
+    - archive:
+        format: json_array
+    - branch:
+        processors:
+          - cache:
+              resource: redis_store
+              operator: set
+              key: smartprocure:platform:4:products
+              value: ${! content().string() }
+    - sync_response: {}
+
+cache_resources:
+  - label: redis_store
+    redis:
+      url: redis://${REDIS_HOST:127.0.0.1}:${REDIS_PORT:6379}/${REDIS_DB:0}
+
+output:
+  drop: {}
