@@ -1,0 +1,72 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4112
+
+input:
+  http_server:
+    address: 127.0.0.1:8011
+    path: /notifications
+    allowed_verbs:
+      - POST
+    timeout: 15s
+    sync_response:
+      status: "202"
+      headers:
+        Content-Type: application/json
+
+pipeline:
+  processors:
+    - mapping: |
+        root = if this.type() == "array" { this } else { [this] }
+    - unarchive:
+        format: json_array
+    - mapping: |
+        let valid = this.user_id != null && this.alert_id != null && this.alert_type_id != null && this.listing_id != null && this.channel != null && this.event_status != null
+        meta is_valid = if $valid { "true" } else { "false" }
+        meta msg_key = this.user_id.or("unknown").string()
+        root = if $valid {
+          {
+            "notification_event_id": this.notification_event_id.or(uuid_v4()).string(),
+            "notification_id": this.notification_id.or(uuid_v4()).string(),
+            "user_id": this.user_id.number(),
+            "alert_id": this.alert_id.number(),
+            "alert_type_id": this.alert_type_id.number(),
+            "listing_id": this.listing_id.number(),
+            "channel": this.channel.string(),
+            "event_status": this.event_status.string(),
+            "failure_reason": if this.failure_reason != null { {"string": this.failure_reason.string()} } else { null },
+            "event_timestamp": this.event_timestamp.or(now()).string()
+          }
+        } else {
+          {
+            "error": "missing required notification fields",
+            "raw": this
+          }
+        }
+    - switch:
+        - check: meta("is_valid") == "true"
+          processors:
+            - schema_registry_encode:
+                url: ${SCHEMA_REGISTRY_URL}
+                subject: user-notification-events-value
+                avro_raw_json: true
+    - branch:
+        processors:
+          - mapping: 'root = {"status": "accepted"}'
+          - sync_response: {}
+
+output:
+  switch:
+    cases:
+      - check: meta("is_valid") == "true" && !errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-notification-events
+            key: ${! meta("msg_key") }
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq

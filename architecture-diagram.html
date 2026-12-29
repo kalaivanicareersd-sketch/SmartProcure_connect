@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI-Powered Shopping &amp; Notification Architecture (Iceberg-Enabled Topics)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body {
+      background-color: #f8fafc;
+      color: #0f172a;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .flow-edge {
+      transition: opacity 0.22s ease, stroke-width 0.22s ease;
+    }
+    .flow-node {
+      transition: opacity 0.22s ease;
+    }
+    .flow-dimmed {
+      opacity: 0.14 !important;
+    }
+    .flow-active-dash {
+      stroke-dasharray: 8 6;
+      animation: flowDash 1.1s linear infinite;
+    }
+    @keyframes flowDash {
+      to {
+        stroke-dashoffset: -28;
+      }
+    }
+    .pill-btn {
+      transition: all 0.15s ease;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body class="antialiased m-0 p-4 sm:p-6">
+  <div class="max-w-[1440px] mx-auto space-y-4">
+    <!-- Header -->
+    <div class="flex flex-col gap-3 pb-3 border-b border-slate-200">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+            AI-Powered Grocery Shopping &amp; Notification Architecture
+          </h1>
+          <p class="text-xs sm:text-sm text-slate-600 mt-0.5">
+            Connect normalizes &amp; Avro-encodes to Iceberg-enabled Redpanda topics → Redpanda natively flushes Parquet to MinIO + Iceberg REST Catalog (no Iceberg sink connector).
+          </p>
+        </div>
+        <span class="text-xs font-mono bg-cyan-50 text-cyan-800 border border-cyan-200 px-2.5 py-1 rounded-md">
+          Iceberg-Enabled Topics (value_schema_id_prefix)
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <button id="btn-all" onclick="selectFlow('all')"
+          class="pill-btn px-3 py-1.5 rounded-full font-semibold border border-slate-900 bg-slate-900 text-white">
+          All Flows
+        </button>
+        <button id="btn-ingest" onclick="selectFlow('ingest')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#2563EB]"></span>
+          1. Direct Fetch, Normalize &amp; Avro
+        </button>
+        <button id="btn-product-hist" onclick="selectFlow('product-hist')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#0891B2]"></span>
+          2. Native Iceberg &amp; ML Forecasts
+        </button>
+        <button id="btn-alert" onclick="selectFlow('alert')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#059669]"></span>
+          3. Redis Diff → Postgres CDC → Alerts
+        </button>
+        <button id="btn-status" onclick="selectFlow('status')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#D97706]"></span>
+          4. Delivery Status (Iceberg Topic)
+        </button>
+        <button id="btn-user" onclick="selectFlow('user')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#7C3AED]"></span>
+          5. User Events (Iceberg Topic)
+        </button>
+        <button id="btn-adp" onclick="selectFlow('adp')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#DB2777]"></span>
+          6. Redpanda ADP &amp; AI
+        </button>
+        <button id="btn-dlq" onclick="selectFlow('dlq')"
+          class="pill-btn px-3 py-1.5 rounded-full font-medium border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#E11D48]"></span>
+          7. DLQs &amp; ~dlq Tables
+        </button>
+      </div>
+    </div>
+
+    <!-- Flow description banner -->
+    <div id="flow-banner" class="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs sm:text-sm text-slate-800 shadow-sm">
+      <div id="flow-banner-text">
+        <span class="font-semibold">Overview:</span> Redpanda Connect normalizes &amp; Avro-encodes data into <strong>Iceberg-enabled topics</strong>; Redpanda brokers natively write Parquet to MinIO and commit snapshots to the Postgres-backed Iceberg REST Catalog.
+      </div>
+    </div>
+
+    <!-- Diagram Canvas -->
+    <div class="rounded-xl border border-slate-200 bg-white p-2 sm:p-4 shadow-sm overflow-x-auto">
+      <svg id="arch-svg" viewBox="0 0 1440 1030" class="w-full h-auto select-none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563EB"/>
+          </marker>
+          <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0891B2"/>
+          </marker>
+          <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#D97706"/>
+          </marker>
+          <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7C3AED"/>
+          </marker>
+          <marker id="arrow-pink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#DB2777"/>
+          </marker>
+          <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#E11D48"/>
+          </marker>
+        </defs>
+
+        <!-- Column Guide Headers -->
+        <g font-size="12" font-weight="700" fill="#475569" letter-spacing="0.06em">
+          <text x="137" y="24" text-anchor="middle">1. SOURCES &amp; APPLICATION</text>
+          <text x="455" y="24" text-anchor="middle">2. ICEBERG TOPICS &amp; POSTGRESQL</text>
+          <text x="790" y="24" text-anchor="middle">3. CONNECT, TRANSLATOR &amp; STREAMS</text>
+          <text x="1200" y="24" text-anchor="middle">4. DLQs, REDIS, ICEBERG &amp; ADP</text>
+        </g>
+
+        <!-- ================= COLUMN 1: SOURCES & APP ================= -->
+
+        <!-- DATA COLLECTION (8 Connect HTTP Servers) -->
+        <g class="flow-node" data-flows="ingest">
+          <rect x="20" y="45" width="235" height="175" rx="12" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.5"/>
+          <text x="137" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#1D4ED8">8 PLATFORM HTTP SERVERS</text>
+
+          <rect x="35" y="82" width="205" height="52" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+          <text x="137" y="104" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">8 Grocery Platforms (8001–8008)</text>
+          <text x="137" y="122" text-anchor="middle" font-size="12" fill="#475569">Blinkit · Zepto · Instamart · +5</text>
+
+          <rect x="35" y="152" width="205" height="54" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6"/>
+          <text x="137" y="175" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">Redpanda Connect Poller</text>
+          <text x="137" y="193" text-anchor="middle" font-size="12" font-weight="600" fill="#2563EB">Redis-backed · Polled Every 5m</text>
+        </g>
+
+        <!-- GROCERY APPLICATION -->
+        <g class="flow-node" data-flows="alert user adp">
+          <rect x="20" y="510" width="235" height="450" rx="12" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.5"/>
+          <text x="137" y="533" text-anchor="middle" font-size="12" font-weight="700" fill="#6D28D9">GROCERY APPLICATION</text>
+
+          <rect x="35" y="550" width="205" height="62" rx="8" fill="#FDF2F8" stroke="#DB2777" stroke-width="1.6"/>
+          <text x="137" y="575" text-anchor="middle" font-size="12" font-weight="700" fill="#9D174D">AI Shopping Assistant</text>
+          <text x="137" y="594" text-anchor="middle" font-size="12" fill="#475569">Compare · Basket · Budget</text>
+
+          <rect x="35" y="630" width="205" height="56" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="137" y="654" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">User Alert Preferences</text>
+          <text x="137" y="672" text-anchor="middle" font-size="12" fill="#475569">e.g. Tomato &lt; ₹30</text>
+
+          <rect x="35" y="704" width="205" height="72" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.6"/>
+          <text x="137" y="730" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">In-App Notification Centre</text>
+          <text x="137" y="748" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">Successful Alerts Only</text>
+          <text x="137" y="764" text-anchor="middle" font-size="12" fill="#475569">Read action → DB + Event</text>
+
+          <rect x="35" y="794" width="205" height="68" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="137" y="820" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">User Activities (:8010/events)</text>
+          <text x="137" y="838" text-anchor="middle" font-size="12" fill="#475569">Clicks, views, cart &amp; reads</text>
+
+          <rect x="35" y="880" width="205" height="62" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="137" y="906" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Budgets &amp; Baskets UI</text>
+          <text x="137" y="924" text-anchor="middle" font-size="12" fill="#475569">Spend limits &amp; saved lists</text>
+        </g>
+
+        <!-- ================= COLUMN 2: REDPANDA TOPICS & POSTGRESQL ================= -->
+
+        <!-- REDPANDA TOPICS -->
+        <g class="flow-node" data-flows="ingest product-hist alert status user adp">
+          <rect x="325" y="142" width="260" height="498" rx="12" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.5"/>
+          <text x="455" y="165" text-anchor="middle" font-size="12" font-weight="700" fill="#1E293B">REDPANDA TOPICS (ICEBERG vs STREAM)</text>
+        </g>
+
+        <!-- 1. product-observations (Iceberg-enabled) -->
+        <g class="flow-node" data-flows="ingest product-hist alert">
+          <rect x="340" y="180" width="230" height="64" rx="28" fill="#ECFEFF" stroke="#0891B2" stroke-width="2"/>
+          <text x="455" y="207" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#0E7490">product-observations</text>
+          <text x="455" y="226" text-anchor="middle" font-size="11" fill="#0E7490">Iceberg-Enabled · Avro Schema #3</text>
+        </g>
+
+        <!-- 2. product-price-cdc -->
+        <g class="flow-node" data-flows="alert">
+          <rect x="340" y="264" width="230" height="64" rx="28" fill="#ECFDF5" stroke="#059669" stroke-dasharray="5 3" stroke-width="1.8"/>
+          <text x="455" y="291" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#047857">product-price-cdc</text>
+          <text x="455" y="310" text-anchor="middle" font-size="11" fill="#047857">Stream-Only (CDC Trigger · No Iceberg)</text>
+        </g>
+
+        <!-- 3. user-notifications (Stream-Only) -->
+        <g class="flow-node" data-flows="alert">
+          <rect x="340" y="348" width="230" height="64" rx="28" fill="#FFFFFF" stroke="#059669" stroke-width="2"/>
+          <text x="455" y="375" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#047857">user-notifications</text>
+          <text x="455" y="394" text-anchor="middle" font-size="11" fill="#047857">Stream-Only (Delivery Queue · No Iceberg)</text>
+        </g>
+
+        <!-- 4. user-notification-events (Iceberg-enabled) -->
+        <g class="flow-node" data-flows="status">
+          <rect x="340" y="432" width="230" height="64" rx="28" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+          <text x="455" y="459" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#B45309">user-notification-events</text>
+          <text x="455" y="478" text-anchor="middle" font-size="11" fill="#B45309">Iceberg-Enabled · Avro Schema</text>
+        </g>
+
+        <!-- 5. user-events (Iceberg-enabled) -->
+        <g class="flow-node" data-flows="user adp">
+          <rect x="340" y="516" width="230" height="64" rx="28" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2"/>
+          <text x="455" y="543" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#6D28D9">user-events</text>
+          <text x="455" y="562" text-anchor="middle" font-size="11" fill="#6D28D9">Iceberg-Enabled · Avro Schema #4</text>
+        </g>
+
+        <!-- POSTGRESQL -->
+        <g class="flow-node" data-flows="ingest alert user adp">
+          <rect x="325" y="660" width="260" height="330" rx="12" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.5"/>
+          <text x="455" y="683" text-anchor="middle" font-size="12" font-weight="700" fill="#065F46">POSTGRESQL (OPERATIONAL)</text>
+
+          <rect x="340" y="698" width="230" height="54" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.6"/>
+          <text x="455" y="721" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Latest Product Prices</text>
+          <text x="455" y="739" text-anchor="middle" font-size="12" fill="#059669">Updated on change → triggers CDC</text>
+
+          <rect x="340" y="762" width="230" height="54" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.6"/>
+          <text x="455" y="785" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">User Alert Preferences</text>
+          <text x="455" y="803" text-anchor="middle" font-size="12" fill="#475569">Queried on CDC price change</text>
+
+          <rect x="340" y="826" width="230" height="54" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.5"/>
+          <text x="455" y="849" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">User Notifications</text>
+          <text x="455" y="867" text-anchor="middle" font-size="12" fill="#475569">Unread / Read inbox</text>
+
+          <rect x="340" y="890" width="230" height="86" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="455" y="913" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Catalog, Budgets &amp; Baskets</text>
+          <text x="455" y="932" text-anchor="middle" font-size="12" fill="#475569">product_listings · iceberg_catalog</text>
+          <text x="455" y="950" text-anchor="middle" font-size="12" fill="#475569">user_budgets · pgvector</text>
+        </g>
+
+        <!-- ================= COLUMN 3: CONNECT, TRANSLATOR & STREAMS ================= -->
+
+        <g class="flow-node" data-flows="ingest product-hist alert status user dlq">
+          <rect x="655" y="45" width="270" height="600" rx="12" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.5"/>
+          <text x="790" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#1E293B">CONNECT, TRANSLATOR &amp; STREAMS</text>
+        </g>
+
+        <!-- 1. Normalization + Avro Encode -->
+        <g class="flow-node" data-flows="ingest dlq">
+          <rect x="670" y="84" width="240" height="64" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
+          <text x="790" y="110" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">1. Normalize + Avro Encode</text>
+          <text x="790" y="129" text-anchor="middle" font-size="12" font-weight="600" fill="#2563EB">Connect + Schema Registry (:18081)</text>
+        </g>
+
+        <!-- 2. Native Redpanda Iceberg Datalake Translator -->
+        <g class="flow-node" data-flows="product-hist status user dlq">
+          <rect x="670" y="168" width="240" height="72" rx="8" fill="#ECFEFF" stroke="#0891B2" stroke-width="2"/>
+          <text x="790" y="191" text-anchor="middle" font-size="12" font-weight="700" fill="#0E7490">Redpanda Iceberg Translator</text>
+          <text x="790" y="210" text-anchor="middle" font-size="11" font-weight="600" fill="#0F172A">Native Parquet → MinIO + REST Catalog</text>
+          <text x="790" y="227" text-anchor="middle" font-size="11" fill="#0E7490">No Iceberg Sink Connector Needed</text>
+        </g>
+
+        <!-- REDPANDA STREAMS -->
+        <g class="flow-node" data-flows="alert">
+          <rect x="670" y="254" width="240" height="82" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
+          <text x="790" y="276" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">REDPANDA STREAMS</text>
+          <text x="790" y="295" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Compare with Redis Latest Price</text>
+          <text x="790" y="314" text-anchor="middle" font-size="12" fill="#047857">If changed → Update Redis &amp; Postgres</text>
+        </g>
+
+        <!-- 3. Alert Evaluator -->
+        <g class="flow-node" data-flows="alert">
+          <rect x="670" y="350" width="240" height="70" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.8"/>
+          <text x="790" y="372" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">Alert Evaluator (On CDC)</text>
+          <text x="790" y="391" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Query Postgres Alert Preferences</text>
+          <text x="790" y="408" text-anchor="middle" font-size="12" fill="#475569">Emit matched → user-notifications</text>
+        </g>
+
+        <!-- 4. Notification Delivery -->
+        <g class="flow-node" data-flows="alert dlq">
+          <rect x="670" y="434" width="240" height="58" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.8"/>
+          <text x="790" y="459" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Notification Delivery</text>
+          <text x="790" y="477" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">Redpanda Connect</text>
+        </g>
+
+        <!-- 5. Connect Ingestion (:8010 / :8011) -->
+        <g class="flow-node" data-flows="status user dlq">
+          <rect x="670" y="512" width="240" height="114" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.8"/>
+          <text x="790" y="538" text-anchor="middle" font-size="12" font-weight="700" fill="#6D28D9">Connect Event &amp; Notif Ingest</text>
+          <text x="790" y="558" text-anchor="middle" font-size="11" fill="#0F172A">POST :8010/events → user-events</text>
+          <text x="790" y="576" text-anchor="middle" font-size="11" fill="#0F172A">POST :8011/notifications → user-notification-events</text>
+          <text x="790" y="598" text-anchor="middle" font-size="11" font-weight="600" fill="#7C3AED">Avro-Encoded via Schema Registry</text>
+        </g>
+
+        <!-- Postgres CDC Connector -->
+        <g class="flow-node" data-flows="alert">
+          <rect x="655" y="660" width="270" height="96" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.6"/>
+          <text x="790" y="683" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">POSTGRES CDC CONNECTOR</text>
+          <rect x="670" y="694" width="240" height="50" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.4"/>
+          <text x="790" y="715" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Redpanda Connect (Debezium)</text>
+          <text x="790" y="733" text-anchor="middle" font-size="12" fill="#475569">Watches price updates → product-price-cdc</text>
+        </g>
+
+        <!-- ================= COLUMN 4: DLQs, REDIS, NOTIF, ICEBERG, ADP ================= -->
+
+        <!-- 1. DLQs -->
+        <g class="flow-node" data-flows="dlq">
+          <rect x="1020" y="45" width="350" height="214" rx="12" fill="#FFF1F2" stroke="#FDA4AF" stroke-width="1.5"/>
+          <text x="1195" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="#BE123C">REDPANDA DLQs &amp; ICEBERG ~dlq</text>
+
+          <rect x="1038" y="80" width="314" height="32" rx="14" fill="#FFFFFF" stroke="#E11D48" stroke-width="1.5"/>
+          <text x="1195" y="100" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#BE123C">normalization-sku-dlq</text>
+
+          <rect x="1038" y="122" width="314" height="32" rx="14" fill="#FFFFFF" stroke="#E11D48" stroke-width="1.5"/>
+          <text x="1195" y="142" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#BE123C">user-notifications-dlq</text>
+
+          <rect x="1038" y="164" width="314" height="38" rx="14" fill="#FFF1F2" stroke="#E11D48" stroke-dasharray="4 3" stroke-width="1.5"/>
+          <text x="1195" y="182" text-anchor="middle" font-size="11" font-weight="700" font-family="monospace" fill="#BE123C">&lt;topic&gt;~dlq (Auto Iceberg DLQ)</text>
+          <text x="1195" y="196" text-anchor="middle" font-size="10" fill="#9F1239">Invalid Avro / schema mismatch</text>
+
+          <rect x="1038" y="210" width="314" height="36" rx="8" fill="#FFFFFF" stroke="#FDA4AF" stroke-width="1.2"/>
+          <text x="1195" y="232" text-anchor="middle" font-size="11" fill="#9F1239">Zero Connect Iceberg Sink DLQs needed</text>
+        </g>
+
+        <!-- 2. REDIS -->
+        <g class="flow-node" data-flows="alert adp">
+          <rect x="1020" y="274" width="350" height="82" rx="12" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.5"/>
+          <text x="1195" y="296" text-anchor="middle" font-size="12" font-weight="700" fill="#065F46">REDIS (LATEST PRICE STORE)</text>
+          <rect x="1038" y="306" width="314" height="40" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.5"/>
+          <text x="1195" y="330" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Latest Prices &amp; Stock (Diff + &lt;5ms Reads)</text>
+        </g>
+
+        <!-- 3. NOTIFICATION SERVICE -->
+        <g class="flow-node" data-flows="alert status">
+          <rect x="1020" y="370" width="350" height="148" rx="12" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.5"/>
+          <text x="1195" y="392" text-anchor="middle" font-size="12" font-weight="700" fill="#92400E">NOTIFICATION SERVICE</text>
+
+          <rect x="1038" y="402" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.8"/>
+          <text x="1195" y="422" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Send Notification</text>
+          <text x="1195" y="439" text-anchor="middle" font-size="12" fill="#475569">Push / In-App / Email</text>
+
+          <rect x="1038" y="458" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.8"/>
+          <text x="1195" y="478" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Delivery Result (:8011/notifications)</text>
+          <text x="1195" y="495" text-anchor="middle" font-size="12" fill="#475569">SENT / FAILED → user-notification-events</text>
+        </g>
+
+        <!-- 4. APACHE ICEBERG (MINIO + REST CATALOG) -->
+        <g class="flow-node" data-flows="product-hist status user adp">
+          <rect x="1020" y="534" width="350" height="256" rx="12" fill="#ECFEFF" stroke="#67E8F9" stroke-width="1.5"/>
+          <text x="1195" y="556" text-anchor="middle" font-size="12" font-weight="700" fill="#155E75">MINIO + ICEBERG REST (grocery.redpanda.*)</text>
+
+          <rect x="1038" y="568" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#0891B2" stroke-width="1.6"/>
+          <text x="1195" y="588" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#0E7490">product-observations</text>
+          <text x="1195" y="605" text-anchor="middle" font-size="11" fill="#475569">s3://grocery-warehouse/redpanda/product-observations</text>
+
+          <rect x="1038" y="622" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6"/>
+          <text x="1195" y="642" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#B45309">user-notification-events</text>
+          <text x="1195" y="659" text-anchor="middle" font-size="11" fill="#475569">s3://grocery-warehouse/redpanda/user-notification-events</text>
+
+          <rect x="1038" y="676" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.6"/>
+          <text x="1195" y="696" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#6D28D9">user-events</text>
+          <text x="1195" y="713" text-anchor="middle" font-size="11" fill="#475569">s3://grocery-warehouse/redpanda/user-events</text>
+
+          <rect x="1038" y="730" width="314" height="46" rx="8" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.6"/>
+          <text x="1195" y="750" text-anchor="middle" font-size="12" font-weight="700" fill="#0369A1">Spark SQL &amp; ML Forecasts</text>
+          <text x="1195" y="767" text-anchor="middle" font-size="11" fill="#475569">iceberg_catalog (Postgres) + MinIO Parquet</text>
+        </g>
+
+        <!-- 5. REDPANDA ADP -->
+        <g class="flow-node" data-flows="adp">
+          <rect x="1020" y="808" width="350" height="172" rx="12" fill="#FDF2F8" stroke="#F472B6" stroke-width="1.8"/>
+          <text x="1195" y="832" text-anchor="middle" font-size="12" font-weight="700" fill="#9D174D">REDPANDA ADP (AGENTIC DATA PLANE)</text>
+
+          <rect x="1038" y="846" width="314" height="48" rx="8" fill="#FFFFFF" stroke="#DB2777" stroke-width="1.6"/>
+          <text x="1195" y="867" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">AI Gateway + MCP Governance</text>
+          <text x="1195" y="884" text-anchor="middle" font-size="12" fill="#DB2777">User-scoped Auth · Rate Limits · OTel</text>
+
+          <rect x="1038" y="904" width="314" height="64" rx="8" fill="#FFFFFF" stroke="#F472B6" stroke-width="1.4"/>
+          <text x="1195" y="925" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Governed MCP Data Access</text>
+          <text x="1195" y="944" text-anchor="middle" font-size="12" fill="#475569">Redis (Live) · Postgres (User/Vector) · Iceberg (Trends)</text>
+        </g>
+
+        <!-- ================= COLORFUL FLOW ARROWS ================= -->
+
+        <!-- 1. DIRECT FETCH & NORMALIZATION (BLUE #2563EB) -->
+        <g class="flow-edge" data-flows="ingest">
+          <path d="M 137 134 L 137 149" stroke="#2563EB" stroke-width="2.4" fill="none" marker-end="url(#arrow-blue)"/>
+          <path d="M 240 178 L 282 178 Q 292 178 292 168 L 292 117 Q 292 107 302 107 L 667 107" stroke="#2563EB" stroke-width="2.6" fill="none" marker-end="url(#arrow-blue)"/>
+          <path d="M 790 148 L 790 158 Q 790 164 780 164 L 465 164 Q 455 164 455 170 L 455 177" stroke="#2563EB" stroke-width="2.5" fill="none" marker-end="url(#arrow-blue)"/>
+        </g>
+
+        <!-- 2. NATIVE ICEBERG: PRODUCT OBSERVATIONS (CYAN #0891B2) -->
+        <g class="flow-edge" data-flows="product-hist">
+          <path d="M 570 198 L 667 198" stroke="#0891B2" stroke-width="2.5" fill="none" marker-end="url(#arrow-cyan)"/>
+          <path d="M 910 198 L 972 198 Q 980 198 980 206 L 980 583 Q 980 591 988 591 L 1035 591" stroke="#0891B2" stroke-width="2.5" fill="none" marker-end="url(#arrow-cyan)"/>
+        </g>
+
+        <!-- 3. REDIS DIFF -> POSTGRES CDC -> ALERTS (GREEN #059669) -->
+        <g class="flow-edge" data-flows="alert">
+          <path d="M 570 222 L 622 222 Q 630 222 630 230 L 630 272 Q 630 280 638 280 L 667 280" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 910 296 L 962 296 Q 970 296 970 304 L 970 318 Q 970 326 978 326 L 1035 326" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 670 318 L 632 318 Q 624 318 624 326 L 624 708 Q 624 716 616 716 L 573 716" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 570 732 L 667 732" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 670 710 L 642 710 Q 634 710 634 702 L 634 298 Q 634 290 626 290 L 573 290" stroke="#059669" stroke-width="2.4" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 570 308 L 598 308 Q 606 308 606 316 L 606 364 Q 606 372 614 372 L 667 372" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 670 396 L 648 396 Q 640 396 640 404 L 640 780 Q 640 788 632 788 L 573 788" stroke="#059669" stroke-width="2.2" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 670 384 L 573 384" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 570 396 L 588 396 Q 596 396 596 404 L 596 455 Q 596 463 604 463 L 667 463" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 910 463 L 962 463 Q 970 463 970 455 L 970 433 Q 970 425 978 425 L 1035 425" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 1195 448 L 1195 456" stroke="#059669" stroke-width="2" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 1352 425 L 1394 425 Q 1404 425 1404 435 L 1404 1002 Q 1404 1012 1394 1012 L 310 1012 Q 300 1012 300 1002 L 300 860 Q 300 852 308 852 L 337 852" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 340 844 L 285 844 Q 277 844 277 836 L 277 748 Q 277 740 269 740 L 243 740" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
+        </g>
+
+        <!-- 4. DELIVERY STATUS -> NATIVE ICEBERG (AMBER #D97706) -->
+        <g class="flow-edge" data-flows="status">
+          <path d="M 1038 481 L 995 481 Q 987 481 987 490 L 987 578 Q 987 586 979 586 L 913 586" stroke="#D97706" stroke-width="2.5" fill="none" marker-end="url(#arrow-amber)"/>
+          <path d="M 670 555 L 610 555 Q 602 555 602 547 L 602 472 Q 602 464 594 464 L 573 464" stroke="#D97706" stroke-width="2.5" fill="none" marker-end="url(#arrow-amber)"/>
+          <path d="M 570 448 L 614 448 Q 622 448 622 440 L 622 222 Q 622 214 630 214 L 667 214" stroke="#D97706" stroke-width="2.3" fill="none" marker-end="url(#arrow-amber)"/>
+          <path d="M 910 214 L 962 214 Q 970 214 970 222 L 970 637 Q 970 645 978 645 L 1035 645" stroke="#D97706" stroke-width="2.5" fill="none" marker-end="url(#arrow-amber)"/>
+        </g>
+
+        <!-- 5. USER ACTIVITY -> NATIVE ICEBERG (PURPLE #7C3AED) -->
+        <g class="flow-edge" data-flows="user">
+          <path d="M 240 658 L 282 658 Q 290 658 290 666 L 290 781 Q 290 789 298 789 L 337 789" stroke="#7C3AED" stroke-width="2.2" fill="none" marker-end="url(#arrow-purple)"/>
+          <path d="M 240 756 L 260 756 Q 268 756 268 764 L 268 856 Q 268 864 276 864 L 337 864" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-purple)"/>
+          <path d="M 240 911 L 337 911" stroke="#7C3AED" stroke-width="2.2" fill="none" marker-end="url(#arrow-purple)"/>
+          <path d="M 240 828 L 285 828 Q 293 828 293 820 L 293 556 Q 293 548 301 548 L 667 548" stroke="#7C3AED" stroke-width="2.5" fill="none" marker-end="url(#arrow-purple)"/>
+          <path d="M 670 532 L 573 532" stroke="#7C3AED" stroke-width="2.5" fill="none" marker-end="url(#arrow-purple)"/>
+          <path d="M 570 562 L 606 562 Q 614 562 614 554 L 614 234 Q 614 226 622 226 L 667 226" stroke="#7C3AED" stroke-width="2.3" fill="none" marker-end="url(#arrow-purple)"/>
+          <path d="M 910 226 L 950 226 Q 958 226 958 234 L 958 691 Q 958 699 966 699 L 1035 699" stroke="#7C3AED" stroke-width="2.5" fill="none" marker-end="url(#arrow-purple)"/>
+        </g>
+
+        <!-- 6. REDPANDA ADP & AI ASSISTANT (PINK #DB2777) -->
+        <g class="flow-edge" data-flows="adp">
+          <path d="M 240 581 L 265 581 Q 275 581 275 591 L 275 986 Q 275 996 285 996 L 1185 996 Q 1195 996 1195 986 L 1195 981" stroke="#DB2777" stroke-width="2.5" fill="none" marker-end="url(#arrow-pink)"/>
+          <path d="M 1352 872 L 1380 872 Q 1388 872 1388 864 L 1388 334 Q 1388 326 1380 326 L 1355 326" stroke="#DB2777" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-pink)"/>
+          <path d="M 1195 808 L 1195 779" stroke="#DB2777" stroke-width="2.2" fill="none" marker-end="url(#arrow-pink)"/>
+          <path d="M 1020 932 L 573 932" stroke="#DB2777" stroke-width="2.2" fill="none" marker-end="url(#arrow-pink)"/>
+        </g>
+
+        <!-- 7. DLQs & ~dlq (ROSE #E11D48) -->
+        <g class="flow-edge" data-flows="dlq">
+          <path d="M 910 105 L 950 105 Q 958 105 958 98 Q 958 96 966 96 L 1035 96" stroke="#E11D48" stroke-width="1.9" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-rose)"/>
+          <path d="M 910 463 L 938 463 Q 946 463 946 455 L 946 146 Q 946 138 954 138 L 1035 138" stroke="#E11D48" stroke-width="1.9" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-rose)"/>
+          <path d="M 910 186 L 966 186 Q 974 186 974 183 Q 974 182 982 182 L 1035 182" stroke="#E11D48" stroke-width="1.9" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-rose)"/>
+        </g>
+
+        <!-- ================= BADGES ================= -->
+        <g class="flow-edge" data-flows="ingest">
+          <rect x="355" y="95" width="200" height="22" rx="11" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+          <text x="455" y="110" text-anchor="middle" font-size="12" font-weight="700" fill="#1D4ED8">Normalize + Avro Encode Only</text>
+        </g>
+        <g class="flow-edge" data-flows="alert">
+          <rect x="780" y="1000" width="164" height="22" rx="11" fill="#ECFDF5" stroke="#059669" stroke-width="1.3"/>
+          <text x="862" y="1015" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">Successful Alerts Only</text>
+        </g>
+        <g class="flow-edge" data-flows="adp">
+          <rect x="712" y="921" width="184" height="22" rx="11" fill="#FDF2F8" stroke="#DB2777" stroke-width="1.3"/>
+          <text x="804" y="936" text-anchor="middle" font-size="12" font-weight="700" fill="#9D174D">Governed MCP Tool Calls</text>
+        </g>
+      </svg>
+    </div>
+
+    <!-- Compact Quick Reference Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+      <div class="rounded-lg border border-slate-200 bg-white p-3.5 space-y-1 shadow-sm">
+        <div class="font-semibold text-slate-900 flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#0891B2]"></span>
+          Iceberg-Enabled Topics (No Sink Connector)
+        </div>
+        <p class="text-slate-600 leading-relaxed">
+          <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code>, <code class="font-mono bg-slate-100 px-1 rounded">user-events</code>, and <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code> use <code class="font-mono bg-slate-100 px-1 rounded">redpanda.iceberg.mode=value_schema_id_prefix</code>. Redpanda natively writes Parquet to <strong>MinIO</strong> and commits to <strong>Iceberg REST</strong>.
+        </p>
+      </div>
+      <div class="rounded-lg border border-slate-200 bg-white p-3.5 space-y-1 shadow-sm">
+        <div class="font-semibold text-slate-900 flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#059669]"></span>
+          Redis Diff → Postgres Update → CDC
+        </div>
+        <p class="text-slate-600 leading-relaxed">
+          Streams compares each observation against <strong>Redis</strong>. Changed prices update <strong>PostgreSQL</strong>, triggering <strong>Postgres CDC</strong> (<code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code>) to query <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code>.
+        </p>
+      </div>
+      <div class="rounded-lg border border-slate-200 bg-white p-3.5 space-y-1 shadow-sm">
+        <div class="font-semibold text-slate-900 flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#E11D48]"></span>
+          Ingestion DLQs + Auto Iceberg ~dlq
+        </div>
+        <p class="text-slate-600 leading-relaxed">
+          Malformed payloads go to <code class="font-mono bg-slate-100 px-1 rounded">normalization-sku-dlq</code> during Connect ingestion, while schema-mismatched records in Iceberg topics route automatically to <code class="font-mono bg-slate-100 px-1 rounded">&lt;topic&gt;~dlq</code>.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const FLOW_DESCRIPTIONS = {
+      all: '<span class="font-semibold">Overview:</span> Redpanda Connect normalizes &amp; Avro-encodes data into <strong>Iceberg-enabled topics</strong>; Redpanda brokers natively write Parquet to MinIO and commit snapshots to the Postgres-backed Iceberg REST Catalog.',
+      ingest: '<span class="font-semibold text-[#2563EB]">1. Direct Fetch, Normalize &amp; Avro:</span> 8 Platform Servers (<code class="font-mono bg-slate-100 px-1 rounded">8001–8008</code>) → Connect poller normalizes &amp; Avro-encodes via Schema Registry (:18081) → <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code>.',
+      'product-hist': '<span class="font-semibold text-[#0891B2]">2. Native Iceberg &amp; ML Forecasts:</span> Redpanda Iceberg Translator natively decodes <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code> and writes Parquet to MinIO + Iceberg REST Catalog (no Connect Iceberg sink).',
+      alert: '<span class="font-semibold text-[#059669]">3. Redis Diff → Postgres CDC → Alerts:</span> Streams compares against Redis; if changed, updates Redis &amp; PostgreSQL → Postgres CDC emits <code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code> → Alert Evaluator queries PostgreSQL <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code> → <code class="font-mono bg-slate-100 px-1 rounded">user-notifications</code>.',
+      status: '<span class="font-semibold text-[#D97706]">4. Delivery Status (Iceberg Topic):</span> Notification Service posts delivery status to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8011/notifications</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
+      user: '<span class="font-semibold text-[#7C3AED]">5. User Events (Iceberg Topic):</span> App sends activity to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8010/events</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">user-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
+      adp: '<span class="font-semibold text-[#DB2777]">6. Redpanda ADP &amp; AI:</span> AI Shopping Assistant calls Redpanda ADP (MCP + Auth + OTel), which queries Redis (live prices), PostgreSQL (budgets/baskets/pgvector), and Iceberg tables.',
+      dlq: '<span class="font-semibold text-[#E11D48]">7. DLQs &amp; ~dlq Tables:</span> Connect ingestion routes invalid payloads to <code class="font-mono bg-slate-100 px-1 rounded">normalization-sku-dlq</code>; Iceberg-enabled topics route schema-invalid records to <code class="font-mono bg-slate-100 px-1 rounded">&lt;topic&gt;~dlq</code>.'
+    };
+
+    function selectFlow(flow) {
+      const nodes = document.querySelectorAll('.flow-node');
+      const edges = document.querySelectorAll('.flow-edge');
+      const buttons = document.querySelectorAll('.pill-btn');
+
+      buttons.forEach(btn => {
+        const isActive = btn.id === 'btn-' + flow;
+        if (isActive) {
+          btn.classList.add('bg-slate-900', 'text-white', 'border-slate-900');
+          btn.classList.remove('bg-white', 'text-slate-800', 'border-slate-300');
+        } else {
+          btn.classList.remove('bg-slate-900', 'text-white', 'border-slate-900');
+          btn.classList.add('bg-white', 'text-slate-800', 'border-slate-300');
+        }
+      });
+
+      document.getElementById('flow-banner-text').innerHTML = FLOW_DESCRIPTIONS[flow] || FLOW_DESCRIPTIONS.all;
+
+      nodes.forEach(el => {
+        const flows = (el.getAttribute('data-flows') || '').split(' ');
+        if (flow === 'all' || flows.includes(flow)) {
+          el.classList.remove('flow-dimmed');
+        } else {
+          el.classList.add('flow-dimmed');
+        }
+      });
+
+      edges.forEach(el => {
+        const flows = (el.getAttribute('data-flows') || '').split(' ');
+        const paths = el.querySelectorAll('path');
+        if (flow === 'all' || flows.includes(flow)) {
+          el.classList.remove('flow-dimmed');
+          paths.forEach(p => {
+            if (flow !== 'all') p.classList.add('flow-active-dash');
+            else p.classList.remove('flow-active-dash');
+          });
+        } else {
+          el.classList.add('flow-dimmed');
+          paths.forEach(p => p.classList.remove('flow-active-dash'));
+        }
+      });
+    }
+  </script>
+</body>
+</html>

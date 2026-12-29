@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "UserEvent",
+  "namespace": "com.smartprocure.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "user_id", "type": "long"},
+    {"name": "event_type", "type": "string"},
+    {"name": "listing_id", "type": ["null", "long"], "default": null},
+    {"name": "search_query", "type": ["null", "string"], "default": null},
+    {"name": "quantity", "type": ["null", "double"], "default": null},
+    {"name": "event_timestamp", "type": "string"}
+  ]
+}

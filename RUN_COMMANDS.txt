@@ -1,0 +1,55 @@
+SmartProcure Connect — Manual Run Commands
+=========================================
+
+1. Start Docker Services (Redis + Redpanda Cluster + Console)
+-------------------------------------------------------------
+cd /home/aximsoft/SmartProcure_connect
+docker start smartprocure-redis
+docker compose up -d
+docker exec redpanda-0 rpk cluster health
+
+
+2. One-Time Setup: Create Topics & Register Avro Schemas
+--------------------------------------------------------
+cd /home/aximsoft/SmartProcure_connect
+./setup_redpanda.sh
+
+
+3. Start the 8 Platform HTTP Servers (Ports 8001–8008)
+------------------------------------------------------
+Run each in a separate terminal (or background with `&`):
+
+cd /home/aximsoft/SmartProcure_connect
+rpk connect run -e .env -r resources/redis.yaml servers/platform_1_blinkit.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_2_zepto.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_3_swiggy_instamart.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_4_bigbasket.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_5_jiomart.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_6_amazon_fresh.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_7_flipkart_minutes.yaml
+rpk connect run -e .env -r resources/redis.yaml servers/platform_8_dmart_ready.yaml
+
+
+4. Start the Redpanda Connect Ingestion Pipelines
+-------------------------------------------------
+cd /home/aximsoft/SmartProcure_connect
+rpk connect run -e .env connect/poll_8_platforms.yaml
+rpk connect run -e .env connect/ingest_user_events.yaml
+rpk connect run -e .env connect/ingest_user_notifications.yaml
+
+
+5. Quick Verification Commands
+------------------------------
+# Test Blinkit server for pincode_id=1 & product_id=1
+curl -s "http://127.0.0.1:8001/?pincode_id=1&product_id=1"
+
+# Check Redis cached keys & memory
+docker exec smartprocure-redis redis-cli keys "smartprocure:*"
+docker exec smartprocure-redis redis-cli info memory | grep used_memory_human
+
+# Test User Events & Notification Events ingestion
+curl -s -X POST http://127.0.0.1:8010/events -H "Content-Type: application/json" -d '{"user_id":1,"event_type":"view","listing_id":10}'
+curl -s -X POST http://127.0.0.1:8011/notifications -H "Content-Type: application/json" -d '{"user_id":1,"alert_id":1,"alert_type_id":1,"listing_id":10,"channel":"PUSH","event_status":"SENT"}'
+
+# Query Iceberg tables in Spark
+docker exec -it grocery-spark spark-sql --conf spark.sql.catalogImplementation=in-memory -e "SHOW TABLES IN grocery.redpanda;"

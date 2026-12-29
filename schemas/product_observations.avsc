@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "ProductObservation",
+  "namespace": "com.smartprocure.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "listing_id", "type": "long"},
+    {"name": "pincode_id", "type": "long"},
+    {"name": "price", "type": "double"},
+    {"name": "available_quantity", "type": "double"},
+    {"name": "availability_status_id", "type": "int"},
+    {"name": "observed_at", "type": "string"}
+  ]
+}

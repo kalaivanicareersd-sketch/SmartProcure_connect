@@ -1,0 +1,69 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4111
+
+input:
+  http_server:
+    address: 127.0.0.1:8010
+    path: /events
+    allowed_verbs:
+      - POST
+    timeout: 15s
+    sync_response:
+      status: "202"
+      headers:
+        Content-Type: application/json
+
+pipeline:
+  processors:
+    - mapping: |
+        root = if this.type() == "array" { this } else { [this] }
+    - unarchive:
+        format: json_array
+    - mapping: |
+        let valid = this.user_id != null && this.event_type != null
+        meta is_valid = if $valid { "true" } else { "false" }
+        meta msg_key = this.user_id.or("unknown").string()
+        root = if $valid {
+          {
+            "event_id": this.event_id.or(uuid_v4()).string(),
+            "user_id": this.user_id.number(),
+            "event_type": this.event_type.string(),
+            "listing_id": if this.listing_id != null { {"long": this.listing_id.number()} } else { null },
+            "search_query": if this.search_query != null { {"string": this.search_query.string()} } else { null },
+            "quantity": if this.quantity != null { {"double": this.quantity.number()} } else { null },
+            "event_timestamp": this.event_timestamp.or(now()).string()
+          }
+        } else {
+          {
+            "error": "missing user_id or event_type",
+            "raw": this
+          }
+        }
+    - switch:
+        - check: meta("is_valid") == "true"
+          processors:
+            - schema_registry_encode:
+                url: ${SCHEMA_REGISTRY_URL}
+                subject: user-events-value
+                avro_raw_json: true
+    - branch:
+        processors:
+          - mapping: 'root = {"status": "accepted"}'
+          - sync_response: {}
+
+output:
+  switch:
+    cases:
+      - check: meta("is_valid") == "true" && !errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-events
+            key: ${! meta("msg_key") }
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq

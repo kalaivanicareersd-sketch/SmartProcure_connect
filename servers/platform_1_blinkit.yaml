@@ -1,5 +1,6 @@
 http:
-  enabled: false
+  enabled: true
+  address: 127.0.0.1:4101
 
 input:
   http_server:
@@ -15,14 +16,20 @@ input:
 
 pipeline:
   processors:
+    - mapping: |
+        meta req_pincode_id = meta("pincode_id").or("").trim()
+        meta req_product_id = meta("product_id").or("").trim()
+        meta req_sku = meta("sku").or("").trim()
+        meta redis_key = "smartprocure:platform:1:products"
+        root = {}
     - cache:
         resource: redis_store
         operator: get
-        key: smartprocure:platform:1:products
+        key: ${! meta("redis_key") }
     - catch:
         - sql_raw:
             driver: postgres
-            dsn: postgres://${PGUSER:postgres}:${PGPASSWORD:postgres}@${PGHOST:127.0.0.1}:${PGPORT:5432}/${PGDATABASE:SmartProcure}?sslmode=disable
+            dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
             query: |
               SELECT
                 la.listing_id,
@@ -62,80 +69,110 @@ pipeline:
               LEFT JOIN states s ON c.state_id = s.state_id
               WHERE pl.platform_id = 1
               ORDER BY la.listing_id, la.pincode_id;
-        - unarchive:
-            format: json_array
-        - mapping: |
-            let ts = now()
-            let init_price = ((5000 + random_int(min: 0, max: 35000)).round() / 100)
-            root = this
-            root.initial_price = $init_price
-            root.previous_price = $init_price
-            root.price = $init_price
-            root.price_change = 0.0
-            root.price_direction = "unchanged"
-            root.available_quantity = random_int(min: 30, max: 200)
-            root.observed_at = $ts
-        - archive:
-            format: json_array
+        - switch:
+            - check: content().string().has_prefix("[") && content().length() > 2
+              processors:
+                - unarchive:
+                    format: json_array
+                - mapping: |
+                    let ts = now()
+                    let init_price = ((5000 + random_int(min: 0, max: 35000)).round() / 100)
+                    root = this
+                    root.initial_price = $init_price
+                    root.previous_price = $init_price
+                    root.price = $init_price
+                    root.price_change = 0.0
+                    root.price_direction = "unchanged"
+                    root.available_quantity = random_int(min: 30, max: 200)
+                    root.observed_at = $ts
+                - archive:
+                    format: json_array
+            - processors:
+                - mapping: root = []
         - cache:
             resource: redis_store
             operator: set
-            key: smartprocure:platform:1:products
+            key: ${! meta("redis_key") }
             value: ${! content().string() }
-    - unarchive:
-        format: json_array
+    - switch:
+        - check: content().string().has_prefix("[") && content().length() > 2
+          processors:
+            - unarchive:
+                format: json_array
+            - mapping: |
+                let ts = now()
+                let cur_price = this.price.number()
+                let init_price = this.initial_price.number()
+                let should_change = random_int(min: 1, max: 100) <= 35
+                let pct = (random_int(min: 0, max: 600) - 300) / 10000
+                let candidate = if $should_change { (($cur_price * (1 + $pct)) * 100).round() / 100 } else { $cur_price }
+                let lower = (($init_price * 0.75) * 100).round() / 100
+                let upper = (($init_price * 1.25) * 100).round() / 100
+                let new_price = if $candidate < $lower { $lower } else if $candidate > $upper { $upper } else { $candidate }
+                let diff = (($new_price - $cur_price) * 100).round() / 100
+                let direction = if $diff > 0 { "increase" } else if $diff < 0 { "decrease" } else { "unchanged" }
+
+                let cur_stock = this.available_quantity.number()
+                let stock_change = random_int(min: 1, max: 100) <= 30
+                let dec = $cur_stock - random_int(min: 1, max: 10)
+                let new_stock = if $stock_change {
+                  if $cur_stock <= 5 {
+                    $cur_stock + random_int(min: 50, max: 200)
+                  } else if $dec < 0 {
+                    0
+                  } else {
+                    $dec
+                  }
+                } else { $cur_stock }
+
+                let status_id = if $new_stock <= 0 { 3 } else if $new_stock <= 10 { 2 } else { 1 }
+
+                root = this
+                root.event_id = uuid_v4()
+                root.previous_price = $cur_price
+                root.price = $new_price
+                root.price_change = $diff
+                root.price_direction = $direction
+                root.available_quantity = $new_stock
+                root.availability_status_id = $status_id
+                root.observed_at = $ts
+            - archive:
+                format: json_array
+            - branch:
+                processors:
+                  - cache:
+                      resource: redis_store
+                      operator: set
+                      key: ${! meta("redis_key") }
+                      value: ${! content().string() }
+        - processors:
+            - mapping: root = []
     - mapping: |
-        let ts = now()
-        let cur_price = this.price.number()
-        let init_price = this.initial_price.number()
-        let should_change = random_int(min: 1, max: 100) <= 35
-        let pct = (random_int(min: 0, max: 600) - 300) / 10000
-        let candidate = if $should_change { (($cur_price * (1 + $pct)) * 100).round() / 100 } else { $cur_price }
-        let lower = (($init_price * 0.75) * 100).round() / 100
-        let upper = (($init_price * 1.25) * 100).round() / 100
-        let new_price = if $candidate < $lower { $lower } else if $candidate > $upper { $upper } else { $candidate }
-        let diff = (($new_price - $cur_price) * 100).round() / 100
-        let direction = if $diff > 0 { "increase" } else if $diff < 0 { "decrease" } else { "unchanged" }
-
-        let cur_stock = this.available_quantity.number()
-        let stock_change = random_int(min: 1, max: 100) <= 30
-        let dec = $cur_stock - random_int(min: 1, max: 10)
-        let new_stock = if $stock_change {
-          if $cur_stock <= 5 {
-            $cur_stock + random_int(min: 50, max: 200)
-          } else if $dec < 0 {
-            0
-          } else {
-            $dec
-          }
-        } else { $cur_stock }
-
-        let status_id = if $new_stock <= 0 { 3 } else if $new_stock <= 10 { 2 } else { 1 }
-
-        root = this
-        root.event_id = uuid_v4()
-        root.previous_price = $cur_price
-        root.price = $new_price
-        root.price_change = $diff
-        root.price_direction = $direction
-        root.available_quantity = $new_stock
-        root.availability_status_id = $status_id
-        root.observed_at = $ts
-    - archive:
-        format: json_array
-    - branch:
-        processors:
-          - cache:
-              resource: redis_store
-              operator: set
-              key: smartprocure:platform:1:products
-              value: ${! content().string() }
+        let pin = meta("req_pincode_id")
+        let pid = meta("req_product_id")
+        let sku = meta("req_sku")
+        let filtered = this.filter(item -> ($pin == "" || item.pincode_id.string() == $pin) && ($pid == "" || item.product_id.string() == $pid) && ($sku == "" || item.platform_sku.string() == $sku))
+        root = $filtered.map_each(i -> {
+          "source": "blinkit",
+          "event_id": i.event_id,
+          "listing_id": i.listing_id,
+          "sku": i.platform_sku,
+          "item_id": i.product_id,
+          "name": i.product_name,
+          "brand": i.brand_name,
+          "pack": i.quantity.string() + " " + i.unit_name,
+          "store_pincode_id": i.pincode_id,
+          "pincode": i.pincode,
+          "mrp_or_price": i.price,
+          "prev_price": i.previous_price,
+          "delta": i.price_change,
+          "trend": i.price_direction,
+          "inventory_qty": i.available_quantity,
+          "in_stock": i.available_quantity > 0,
+          "status_code": i.availability_status_id,
+          "captured_at": i.observed_at
+        })
     - sync_response: {}
-
-cache_resources:
-  - label: redis_store
-    redis:
-      url: redis://${REDIS_HOST:127.0.0.1}:${REDIS_PORT:6379}/${REDIS_DB:0}
 
 output:
   drop: {}

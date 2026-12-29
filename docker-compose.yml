@@ -1,0 +1,260 @@
+
+services:
+
+  # ==========================
+  # Redpanda Broker 0
+  # ==========================
+  redpanda-0:
+    image: docker.redpanda.com/redpandadata/redpanda:v25.3.1
+    container_name: redpanda-0
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - "1G"
+      - --reserve-memory
+      - "0M"
+      - --check=false
+      - --node-id
+      - "0"
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - internal://redpanda-0:9092,external://localhost:19092
+      - --pandaproxy-addr
+      - internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr
+      - internal://redpanda-0:8082,external://localhost:18082
+      - --schema-registry-addr
+      - internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr
+      - redpanda-0:33145
+      - --advertise-rpc-addr
+      - redpanda-0:33145
+    ports:
+      - "19092:19092"
+      - "18081:18081"
+      - "18082:18082"
+      - "19644:9644"
+    volumes:
+      - redpanda-0-data:/var/lib/redpanda/data
+    networks:
+      - default
+      - grocery-lakehouse
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ==========================
+  # Redpanda Broker 1
+  # ==========================
+  redpanda-1:
+    image: docker.redpanda.com/redpandadata/redpanda:v25.3.1
+    container_name: redpanda-1
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - "1G"
+      - --reserve-memory
+      - "0M"
+      - --check=false
+      - --node-id
+      - "1"
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:29092
+      - --advertise-kafka-addr
+      - internal://redpanda-1:9092,external://localhost:29092
+      - --pandaproxy-addr
+      - internal://0.0.0.0:8082,external://0.0.0.0:28082
+      - --advertise-pandaproxy-addr
+      - internal://redpanda-1:8082,external://localhost:28082
+      - --schema-registry-addr
+      - internal://0.0.0.0:8081,external://0.0.0.0:28081
+      - --rpc-addr
+      - redpanda-1:33145
+      - --advertise-rpc-addr
+      - redpanda-1:33145
+      - --seeds
+      - redpanda-0:33145
+    ports:
+      - "29092:29092"
+      - "28081:28081"
+      - "28082:28082"
+      - "29644:9644"
+    volumes:
+      - redpanda-1-data:/var/lib/redpanda/data
+    networks:
+      - default
+      - grocery-lakehouse
+    depends_on:
+      - redpanda-0
+
+  # ==========================
+  # Redpanda Broker 2
+  # ==========================
+  redpanda-2:
+    image: docker.redpanda.com/redpandadata/redpanda:v25.3.1
+    container_name: redpanda-2
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - "1G"
+      - --reserve-memory
+      - "0M"
+      - --check=false
+      - --node-id
+      - "2"
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:39092
+      - --advertise-kafka-addr
+      - internal://redpanda-2:9092,external://localhost:39092
+      - --pandaproxy-addr
+      - internal://0.0.0.0:8082,external://0.0.0.0:38082
+      - --advertise-pandaproxy-addr
+      - internal://redpanda-2:8082,external://localhost:38082
+      - --schema-registry-addr
+      - internal://0.0.0.0:8081,external://0.0.0.0:38081
+      - --rpc-addr
+      - redpanda-2:33145
+      - --advertise-rpc-addr
+      - redpanda-2:33145
+      - --seeds
+      - redpanda-0:33145
+    ports:
+      - "39092:39092"
+      - "38081:38081"
+      - "38082:38082"
+      - "39644:9644"
+    volumes:
+      - redpanda-2-data:/var/lib/redpanda/data
+    networks:
+      - default
+      - grocery-lakehouse
+    depends_on:
+      - redpanda-0
+
+  # ==========================
+  # Redpanda Connect
+  # ==========================
+  redpanda-connect:
+    image: docker.redpanda.com/redpandadata/connect:latest
+    container_name: redpanda-connect
+    depends_on:
+      - redpanda-0
+      - redpanda-1
+      - redpanda-2
+    volumes:
+      - ./:/configs:ro
+      - ./output:/data
+    networks:
+      - default
+      - grocery-lakehouse
+    ports:
+      - "8080:8080"
+      - "4195:4195"
+    command:
+      - run
+      - /configs/${CONNECT_CONFIG:-connect.yaml}
+
+  # ==========================
+  # Redpanda Console
+  # ==========================
+  console:
+    image: docker.redpanda.com/redpandadata/console:v3.15.0
+    container_name: redpanda-console
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        echo "$$CONSOLE_CONFIG_FILE" > /tmp/config.yml
+        /app/console
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers:
+            - redpanda-0:9092
+            - redpanda-1:9092
+            - redpanda-2:9092
+
+        schemaRegistry:
+          enabled: true
+          urls:
+            - http://redpanda-0:8081
+
+        redpanda:
+          adminApi:
+            enabled: true
+            urls:
+              - http://redpanda-0:9644
+              - http://redpanda-1:9644
+              - http://redpanda-2:9644
+    ports:
+      - "8085:8080"
+    depends_on:
+      - redpanda-0
+      - redpanda-1
+      - redpanda-2
+
+  # ==========================
+  # One-shot MinIO & Iceberg Cluster Config Init
+  # ==========================
+  redpanda-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v25.3.1
+    container_name: redpanda-init
+    depends_on:
+      - redpanda-0
+      - redpanda-1
+      - redpanda-2
+    networks:
+      - default
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        until rpk cluster health -X admin.hosts=redpanda-0:9644 | grep -q 'Healthy:.*true'; do
+          sleep 2
+        done
+        rpk cluster config set -X admin.hosts=redpanda-0:9644 \
+          cloud_storage_backend=minio \
+          cloud_storage_api_endpoint=grocery-minio \
+          cloud_storage_api_endpoint_port=9000 \
+          cloud_storage_bucket=grocery-warehouse \
+          cloud_storage_access_key=grocery_admin \
+          cloud_storage_secret_key=Grocery1 \
+          cloud_storage_region=us-east-1 \
+          cloud_storage_disable_tls=true \
+          cloud_storage_url_style=path \
+          iceberg_rest_catalog_endpoint=http://grocery-iceberg-rest:8181
+        rpk cluster config set -X admin.hosts=redpanda-0:9644 \
+          cloud_storage_enabled=true \
+          iceberg_catalog_type=rest \
+          iceberg_enabled=true
+    restart: "no"
+
+# ==========================
+# Networks & Persistent volumes
+# ==========================
+networks:
+  default:
+  grocery-lakehouse:
+    external: true
+
+volumes:
+  redpanda-0-data:
+  redpanda-1-data:
+  redpanda-2-data:

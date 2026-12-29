@@ -1,0 +1,90 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4110
+
+input:
+  generate:
+    interval: ${POLL_INTERVAL}
+    mapping: |
+      root = [
+        {"platform_id": 1, "url": "http://127.0.0.1:8001/"},
+        {"platform_id": 2, "url": "http://127.0.0.1:8002/"},
+        {"platform_id": 3, "url": "http://127.0.0.1:8003/"},
+        {"platform_id": 4, "url": "http://127.0.0.1:8004/"},
+        {"platform_id": 5, "url": "http://127.0.0.1:8005/"},
+        {"platform_id": 6, "url": "http://127.0.0.1:8006/"},
+        {"platform_id": 7, "url": "http://127.0.0.1:8007/"},
+        {"platform_id": 8, "url": "http://127.0.0.1:8008/"}
+      ]
+
+pipeline:
+  processors:
+    - unarchive:
+        format: json_array
+    - mapping: |
+        meta platform_id = this.platform_id.string()
+        meta poll_url = this.url
+        root = ""
+    - http:
+        url: ${! meta("poll_url") }
+        verb: GET
+        timeout: 30s
+    - mapping: |
+        let pid = meta("platform_id")
+        root = match $pid {
+          "1" => this.map_each(i -> { "event_id": i.event_id, "listing_id": i.listing_id, "pincode_id": i.store_pincode_id, "price": i.mrp_or_price, "available_quantity": i.inventory_qty, "availability_status_id": i.status_code, "observed_at": i.captured_at }),
+          "2" => this.products.map_each(i -> { "event_id": i.eventId, "listing_id": i.listingId, "pincode_id": i.pincodeId, "price": i.pricing.sellingPrice, "available_quantity": i.stock.qty, "availability_status_id": i.stock.statusId, "observed_at": i.timestamp }),
+          "3" => this.data.items.map_each(i -> { "event_id": i.eventId, "listing_id": i.listingId, "pincode_id": i.location.pincodeId, "price": i.offer.price, "available_quantity": i.offer.stockCount, "availability_status_id": i.offer.availabilityStatusId, "observed_at": i.observedAt }),
+          "4" => this.results.map_each(i -> { "event_id": i.event_id, "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.sp, "available_quantity": i.stock_available, "availability_status_id": i.availability_status_id, "observed_at": i.ts }),
+          "5" => this.catalog.map_each(i -> { "event_id": i.event_id, "listing_id": i.listing_id, "pincode_id": i.delivery_pincode_id, "price": i.rate, "available_quantity": i.inventory, "availability_status_id": i.availability_status_id, "observed_at": i.updated_at }),
+          "6" => this.offers.map_each(i -> { "event_id": i.eventId, "listing_id": i.listingId, "pincode_id": i.fulfillmentPincodeId, "price": i.priceAmount, "available_quantity": i.quantityAvailable, "availability_status_id": i.availabilityStatusId, "observed_at": i.observedTime }),
+          "7" => this.items.map_each(i -> { "event_id": i.event_id, "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.final_price, "available_quantity": i.stock_units, "availability_status_id": i.status_id, "observed_at": i.polled_at }),
+          "8" => this.records.map_each(i -> { "event_id": i.event_id, "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.dmart_price, "available_quantity": i.qty_on_hand, "availability_status_id": i.availability_status_id, "observed_at": i.observed_at }),
+          _ => []
+        }
+    - unarchive:
+        format: json_array
+    - mapping: |
+        let valid = this.event_id != null && this.listing_id != null && this.pincode_id != null && this.price != null && this.available_quantity != null && this.availability_status_id != null && this.observed_at != null
+        meta is_valid = if $valid { "true" } else { "false" }
+        meta msg_key = this.listing_id.or("unknown").string() + ":" + this.pincode_id.or("unknown").string()
+        root = if $valid {
+          {
+            "event_id": this.event_id.string(),
+            "listing_id": this.listing_id.number(),
+            "pincode_id": this.pincode_id.number(),
+            "price": this.price.number(),
+            "available_quantity": this.available_quantity.number(),
+            "availability_status_id": this.availability_status_id.number(),
+            "observed_at": this.observed_at.string()
+          }
+        } else {
+          {
+            "platform_id": meta("platform_id"),
+            "error": "missing required observation fields",
+            "raw": this
+          }
+        }
+    - switch:
+        - check: meta("is_valid") == "true"
+          processors:
+            - schema_registry_encode:
+                url: ${SCHEMA_REGISTRY_URL}
+                subject: product-observations-value
+                avro_raw_json: true
+
+output:
+  switch:
+    cases:
+      - check: meta("is_valid") == "true" && !errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: product-observations
+            key: ${! meta("msg_key") }
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq
