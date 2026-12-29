@@ -69,11 +69,11 @@ pipeline:
 output:
   switch:
     cases:
-      - check: errored()
+      - check: "!errored()"
         output:
+          drop: {}
+      - output:
           kafka:
             addresses:
               - ${REDPANDA_BROKERS}
-            topic: product-observations-dlq
-      - output:
-          drop: {}
+            topic: normalization-sku-dlq

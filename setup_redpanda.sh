@@ -18,26 +18,31 @@ existing=$(docker exec redpanda-0 rpk topic list)
 create_topic() {
   local topic="$1"
   local partitions="$2"
+  local iceberg_mode="${3:-}"
   if printf '%s\n' "$existing" | awk -v t="$topic" '$1 == t {found=1} END {exit !found}'; then
     printf '  Already exists: %s\n' "$topic"
   else
-    docker exec redpanda-0 rpk topic create "$topic" --partitions "$partitions" --replicas 3
+    if [[ -n "$iceberg_mode" ]]; then
+      docker exec redpanda-0 rpk topic create "$topic" --partitions "$partitions" --replicas 3 \
+        -c "redpanda.iceberg.mode=${iceberg_mode}" -c "redpanda.iceberg.target.lag.ms=15000"
+    else
+      docker exec redpanda-0 rpk topic create "$topic" --partitions "$partitions" --replicas 3
+    fi
   fi
 }
 
-# Business topics
-create_topic "product-observations" 8
+# Iceberg-enabled business topics
+create_topic "product-observations" 8 "value_schema_id_prefix"
+create_topic "notification-status-events" 3 "value_schema_id_prefix"
+create_topic "user-events" 3 "value_schema_id_prefix"
+
+# Stream-only business topics
 create_topic "product-price-cdc" 3
 create_topic "user-notification-events" 3
-create_topic "notification-status-events" 3
-create_topic "user-events" 3
 
-# DLQ topics
+# DLQ topics (Connect processing/delivery failures; Iceberg ~dlq tables are auto-created by Redpanda)
 create_topic "normalization-sku-dlq" 1
-create_topic "product-observations-dlq" 1
 create_topic "user-notification-events-dlq" 1
-create_topic "notification-status-events-dlq" 1
-create_topic "user-events-dlq" 1
 
 echo "2/2 Registering 5 Avro schemas in Schema Registry ($REGISTRY)..."
 for topic in product-observations product-price-cdc user-notification-events notification-status-events user-events; do

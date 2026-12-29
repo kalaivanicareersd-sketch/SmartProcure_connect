@@ -64,15 +64,15 @@ pipeline:
 output:
   switch:
     cases:
-      - check: errored()
+      - check: "!errored()"
         output:
-          kafka:
-            addresses:
-              - ${REDPANDA_BROKERS}
-            topic: user-notification-events-dlq
-      - output:
           kafka:
             addresses:
               - ${REDPANDA_BROKERS}
             topic: notification-status-events
             key: ${! meta("msg_key") }
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-notification-events-dlq

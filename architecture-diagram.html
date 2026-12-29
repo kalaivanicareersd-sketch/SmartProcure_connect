@@ -186,7 +186,7 @@
         <!-- REDPANDA TOPICS -->
         <g class="flow-node" data-flows="ingest product-hist alert status user adp">
           <rect x="325" y="142" width="260" height="498" rx="12" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.5"/>
-          <text x="455" y="165" text-anchor="middle" font-size="12" font-weight="700" fill="#1E293B">REDPANDA TOPICS (ICEBERG vs STREAM)</text>
+          <text x="455" y="162" text-anchor="middle" font-size="11" font-weight="700" fill="#1E293B">REDPANDA TOPICS (ICEBERG vs STREAM)</text>
         </g>
 
         <!-- 1. product-observations (Iceberg-enabled) -->
@@ -203,17 +203,17 @@
           <text x="455" y="310" text-anchor="middle" font-size="11" fill="#047857">Stream-Only (CDC Trigger · No Iceberg)</text>
         </g>
 
-        <!-- 3. user-notifications (Stream-Only) -->
+        <!-- 3. user-notification-events (Stream-Only) -->
         <g class="flow-node" data-flows="alert">
           <rect x="340" y="348" width="230" height="64" rx="28" fill="#FFFFFF" stroke="#059669" stroke-width="2"/>
-          <text x="455" y="375" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#047857">user-notifications</text>
+          <text x="455" y="375" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#047857">user-notification-events</text>
           <text x="455" y="394" text-anchor="middle" font-size="11" fill="#047857">Stream-Only (Delivery Queue · No Iceberg)</text>
         </g>
 
-        <!-- 4. user-notification-events (Iceberg-enabled) -->
+        <!-- 4. notification-status-events (Iceberg-enabled) -->
         <g class="flow-node" data-flows="status">
           <rect x="340" y="432" width="230" height="64" rx="28" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
-          <text x="455" y="459" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#B45309">user-notification-events</text>
+          <text x="455" y="459" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#B45309">notification-status-events</text>
           <text x="455" y="478" text-anchor="middle" font-size="11" fill="#B45309">Iceberg-Enabled · Avro Schema</text>
         </g>
 
@@ -282,7 +282,7 @@
           <rect x="670" y="350" width="240" height="70" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.8"/>
           <text x="790" y="372" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">Alert Evaluator (On CDC)</text>
           <text x="790" y="391" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Query Postgres Alert Preferences</text>
-          <text x="790" y="408" text-anchor="middle" font-size="12" fill="#475569">Emit matched → user-notifications</text>
+          <text x="790" y="408" text-anchor="middle" font-size="11" fill="#475569">Emit matched → user-notification-events</text>
         </g>
 
         <!-- 4. Notification Delivery -->
@@ -297,7 +297,7 @@
           <rect x="670" y="512" width="240" height="114" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.8"/>
           <text x="790" y="538" text-anchor="middle" font-size="12" font-weight="700" fill="#6D28D9">Connect Event &amp; Notif Ingest</text>
           <text x="790" y="558" text-anchor="middle" font-size="11" fill="#0F172A">POST :8010/events → user-events</text>
-          <text x="790" y="576" text-anchor="middle" font-size="11" fill="#0F172A">POST :8011/notifications → user-notification-events</text>
+          <text x="790" y="576" text-anchor="middle" font-size="10.5" fill="#0F172A">:8011/notifications → notification-status-events</text>
           <text x="790" y="598" text-anchor="middle" font-size="11" font-weight="600" fill="#7C3AED">Avro-Encoded via Schema Registry</text>
         </g>
 
@@ -321,7 +321,7 @@
           <text x="1195" y="100" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#BE123C">normalization-sku-dlq</text>
 
           <rect x="1038" y="122" width="314" height="32" rx="14" fill="#FFFFFF" stroke="#E11D48" stroke-width="1.5"/>
-          <text x="1195" y="142" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#BE123C">user-notifications-dlq</text>
+          <text x="1195" y="142" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#BE123C">user-notification-events-dlq</text>
 
           <rect x="1038" y="164" width="314" height="38" rx="14" fill="#FFF1F2" stroke="#E11D48" stroke-dasharray="4 3" stroke-width="1.5"/>
           <text x="1195" y="182" text-anchor="middle" font-size="11" font-weight="700" font-family="monospace" fill="#BE123C">&lt;topic&gt;~dlq (Auto Iceberg DLQ)</text>
@@ -350,7 +350,7 @@
 
           <rect x="1038" y="458" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.8"/>
           <text x="1195" y="478" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Delivery Result (:8011/notifications)</text>
-          <text x="1195" y="495" text-anchor="middle" font-size="12" fill="#475569">SENT / FAILED → user-notification-events</text>
+          <text x="1195" y="495" text-anchor="middle" font-size="11" fill="#475569">SENT / FAILED → notification-status-events</text>
         </g>
 
         <!-- 4. APACHE ICEBERG (MINIO + REST CATALOG) -->
@@ -363,8 +363,8 @@
           <text x="1195" y="605" text-anchor="middle" font-size="11" fill="#475569">s3://grocery-warehouse/redpanda/product-observations</text>
 
           <rect x="1038" y="622" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6"/>
-          <text x="1195" y="642" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#B45309">user-notification-events</text>
-          <text x="1195" y="659" text-anchor="middle" font-size="11" fill="#475569">s3://grocery-warehouse/redpanda/user-notification-events</text>
+          <text x="1195" y="642" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#B45309">notification-status-events</text>
+          <text x="1195" y="659" text-anchor="middle" font-size="10.5" fill="#475569">s3://grocery-warehouse/redpanda/notification-status-events</text>
 
           <rect x="1038" y="676" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.6"/>
           <text x="1195" y="696" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#6D28D9">user-events</text>
@@ -479,7 +479,7 @@
           Iceberg-Enabled Topics (No Sink Connector)
         </div>
         <p class="text-slate-600 leading-relaxed">
-          <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code>, <code class="font-mono bg-slate-100 px-1 rounded">user-events</code>, and <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code> use <code class="font-mono bg-slate-100 px-1 rounded">redpanda.iceberg.mode=value_schema_id_prefix</code>. Redpanda natively writes Parquet to <strong>MinIO</strong> and commits to <strong>Iceberg REST</strong>.
+          <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code>, <code class="font-mono bg-slate-100 px-1 rounded">user-events</code>, and <code class="font-mono bg-slate-100 px-1 rounded">notification-status-events</code> use <code class="font-mono bg-slate-100 px-1 rounded">redpanda.iceberg.mode=value_schema_id_prefix</code>. Redpanda natively writes Parquet to <strong>MinIO</strong> and commits to <strong>Iceberg REST</strong>.
         </p>
       </div>
       <div class="rounded-lg border border-slate-200 bg-white p-3.5 space-y-1 shadow-sm">
@@ -508,8 +508,8 @@
       all: '<span class="font-semibold">Overview:</span> Redpanda Connect normalizes &amp; Avro-encodes data into <strong>Iceberg-enabled topics</strong>; Redpanda brokers natively write Parquet to MinIO and commit snapshots to the Postgres-backed Iceberg REST Catalog.',
       ingest: '<span class="font-semibold text-[#2563EB]">1. Direct Fetch, Normalize &amp; Avro:</span> 8 Platform Servers (<code class="font-mono bg-slate-100 px-1 rounded">8001–8008</code>) → Connect poller normalizes &amp; Avro-encodes via Schema Registry (:18081) → <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code>.',
       'product-hist': '<span class="font-semibold text-[#0891B2]">2. Native Iceberg &amp; ML Forecasts:</span> Redpanda Iceberg Translator natively decodes <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code> and writes Parquet to MinIO + Iceberg REST Catalog (no Connect Iceberg sink).',
-      alert: '<span class="font-semibold text-[#059669]">3. Redis Diff → Postgres CDC → Alerts:</span> Streams compares against Redis; if changed, updates Redis &amp; PostgreSQL → Postgres CDC emits <code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code> → Alert Evaluator queries PostgreSQL <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code> → <code class="font-mono bg-slate-100 px-1 rounded">user-notifications</code>.',
-      status: '<span class="font-semibold text-[#D97706]">4. Delivery Status (Iceberg Topic):</span> Notification Service posts delivery status to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8011/notifications</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
+      alert: '<span class="font-semibold text-[#059669]">3. Redis Diff → Postgres CDC → Alerts:</span> Streams compares against Redis; if changed, updates Redis &amp; PostgreSQL → Postgres CDC emits <code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code> → Alert Evaluator queries PostgreSQL <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code> → <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code>.',
+      status: '<span class="font-semibold text-[#D97706]">4. Delivery Status (Iceberg Topic):</span> Notification Service posts delivery status to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8011/notifications</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">notification-status-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
       user: '<span class="font-semibold text-[#7C3AED]">5. User Events (Iceberg Topic):</span> App sends activity to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8010/events</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">user-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
       adp: '<span class="font-semibold text-[#DB2777]">6. Redpanda ADP &amp; AI:</span> AI Shopping Assistant calls Redpanda ADP (MCP + Auth + OTel), which queries Redis (live prices), PostgreSQL (budgets/baskets/pgvector), and Iceberg tables.',
       dlq: '<span class="font-semibold text-[#E11D48]">7. DLQs &amp; ~dlq Tables:</span> Connect ingestion routes invalid payloads to <code class="font-mono bg-slate-100 px-1 rounded">normalization-sku-dlq</code>; Iceberg-enabled topics route schema-invalid records to <code class="font-mono bg-slate-100 px-1 rounded">&lt;topic&gt;~dlq</code>.'

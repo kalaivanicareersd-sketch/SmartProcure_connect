@@ -40,15 +40,15 @@ pipeline:
 output:
   switch:
     cases:
-      - check: errored()
+      - check: "!errored()"
         output:
-          kafka:
-            addresses:
-              - ${REDPANDA_BROKERS}
-            topic: product-observations-dlq
-      - output:
           kafka:
             addresses:
               - ${REDPANDA_BROKERS}
             topic: product-price-cdc
             key: ${! meta("msg_key") }
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq

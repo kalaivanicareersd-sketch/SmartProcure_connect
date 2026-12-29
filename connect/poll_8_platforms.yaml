@@ -10,63 +10,80 @@ input:
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "1"'
+          - mapping: |
+              meta platform_id = "1"
+              root = this
       - http_client:
           url: http://127.0.0.1:8002/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "2"'
+          - mapping: |
+              meta platform_id = "2"
+              root = this
       - http_client:
           url: http://127.0.0.1:8003/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "3"'
+          - mapping: |
+              meta platform_id = "3"
+              root = this
       - http_client:
           url: http://127.0.0.1:8004/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "4"'
+          - mapping: |
+              meta platform_id = "4"
+              root = this
       - http_client:
           url: http://127.0.0.1:8005/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "5"'
+          - mapping: |
+              meta platform_id = "5"
+              root = this
       - http_client:
           url: http://127.0.0.1:8006/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "6"'
+          - mapping: |
+              meta platform_id = "6"
+              root = this
       - http_client:
           url: http://127.0.0.1:8007/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "7"'
+          - mapping: |
+              meta platform_id = "7"
+              root = this
       - http_client:
           url: http://127.0.0.1:8008/
           verb: GET
           timeout: 30s
         processors:
-          - mapping: 'meta platform_id = "8"'
+          - mapping: |
+              meta platform_id = "8"
+              root = this
 
 pipeline:
   processors:
     - mapping: |
         let pid = meta("platform_id")
+        let body = this
         root = match $pid {
-          "1" => this.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.store_pincode_id, "price": i.mrp_or_price, "available_quantity": i.inventory_qty, "availability_status_id": i.status_code, "observed_at": i.captured_at }),
-          "2" => this.products.map_each(i -> { "listing_id": i.listingId, "pincode_id": i.pincodeId, "price": i.pricing.sellingPrice, "available_quantity": i.stock.qty, "availability_status_id": i.stock.statusId, "observed_at": i.timestamp }),
-          "3" => this.data.items.map_each(i -> { "listing_id": i.listingId, "pincode_id": i.location.pincodeId, "price": i.offer.price, "available_quantity": i.offer.stockCount, "availability_status_id": i.offer.availabilityStatusId, "observed_at": i.observedAt }),
-          "4" => this.results.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.sp, "available_quantity": i.stock_available, "availability_status_id": i.availability_status_id, "observed_at": i.ts }),
-          "5" => this.catalog.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.delivery_pincode_id, "price": i.rate, "available_quantity": i.inventory, "availability_status_id": i.availability_status_id, "observed_at": i.updated_at }),
-          "6" => this.offers.map_each(i -> { "listing_id": i.listingId, "pincode_id": i.fulfillmentPincodeId, "price": i.priceAmount, "available_quantity": i.quantityAvailable, "availability_status_id": i.availabilityStatusId, "observed_at": i.observedTime }),
-          "7" => this.items.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.final_price, "available_quantity": i.stock_units, "availability_status_id": i.status_id, "observed_at": i.polled_at }),
-          "8" => this.records.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.dmart_price, "available_quantity": i.qty_on_hand, "availability_status_id": i.availability_status_id, "observed_at": i.observed_at }),
+          "1" => $body.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.store_pincode_id, "price": i.mrp_or_price, "available_quantity": i.inventory_qty, "availability_status_id": i.status_code, "observed_at": i.captured_at }),
+          "2" => $body.products.map_each(i -> { "listing_id": i.listingId, "pincode_id": i.pincodeId, "price": i.pricing.sellingPrice, "available_quantity": i.stock.qty, "availability_status_id": i.stock.statusId, "observed_at": i.timestamp }),
+          "3" => $body.data.items.map_each(i -> { "listing_id": i.listingId, "pincode_id": i.location.pincodeId, "price": i.offer.price, "available_quantity": i.offer.stockCount, "availability_status_id": i.offer.availabilityStatusId, "observed_at": i.observedAt }),
+          "4" => $body.results.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.sp, "available_quantity": i.stock_available, "availability_status_id": i.availability_status_id, "observed_at": i.ts }),
+          "5" => $body.catalog.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.delivery_pincode_id, "price": i.rate, "available_quantity": i.inventory, "availability_status_id": i.availability_status_id, "observed_at": i.updated_at }),
+          "6" => $body.offers.map_each(i -> { "listing_id": i.listingId, "pincode_id": i.fulfillmentPincodeId, "price": i.priceAmount, "available_quantity": i.quantityAvailable, "availability_status_id": i.availabilityStatusId, "observed_at": i.observedTime }),
+          "7" => $body.items.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.final_price, "available_quantity": i.stock_units, "availability_status_id": i.status_id, "observed_at": i.polled_at }),
+          "8" => $body.records.map_each(i -> { "listing_id": i.listing_id, "pincode_id": i.pincode_id, "price": i.dmart_price, "available_quantity": i.qty_on_hand, "availability_status_id": i.availability_status_id, "observed_at": i.observed_at }),
           _ => []
         }
     - unarchive:
