@@ -1,0 +1,321 @@
+http:
+  enabled: true
+  address: ${ADMIN_HTTP_ADDRESS:0.0.0.0:4113}
+
+input:
+  http_server:
+    address: ${HTTP_ADDRESS:0.0.0.0:8012}
+    path: /cdc
+    allowed_verbs:
+      - POST
+    timeout: 20s
+    sync_response:
+      status: '${! meta("http_status_code").or("202") }'
+      headers:
+        Content-Type: '${! meta("http_content_type").or("text/plain") }'
+
+pipeline:
+  processors:
+    - try:
+        - mapping: |
+            meta error_stage = "transform"
+            meta is_valid = "false"
+
+            map parse_int64 {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" && $v.trim().re_match("^-?[0-9]+$") {
+                $v.trim().int64()
+              } else {
+                throw("invalid integer type: " + $v.type())
+              }
+            }
+
+            map parse_int32 {
+              let n = this.apply("parse_int64")
+              root = if $n >= -2147483648 && $n <= 2147483647 {
+                $n
+              } else {
+                throw("int32 out of range: " + $n.string())
+              }
+            }
+
+            map parse_decimal_12_2 {
+              let v = this
+              let raw = if $v.type() == "string" {
+                $v.trim()
+              } else if $v.type() == "number" {
+                $v.string()
+              } else {
+                throw("invalid decimal(12,2) type: " + $v.type())
+              }
+              let checked = if $raw.re_match("^-?[0-9]+(\\.[0-9]{1,2})?$") {
+                $raw
+              } else {
+                throw("invalid decimal(12,2) value: " + $raw)
+              }
+              let is_neg = $checked.has_prefix("-")
+              let unsigned = $checked.trim_prefix("-")
+              let parts = $unsigned.split(".")
+              let int_stripped = $parts.index(0).re_replace_all("^0+", "")
+              let int_part = if $int_stripped == "" { "0" } else { $int_stripped }
+              let precision_ok = if $int_part.length() <= 10 {
+                true
+              } else {
+                throw("decimal(12,2) precision overflow: " + $checked)
+              }
+              let frac_raw = if $parts.length() > 1 { $parts.index(1) } else { "" }
+              let frac_part = match $frac_raw.length() {
+                0 => "00",
+                1 => $frac_raw + "0",
+                _ => $frac_raw,
+              }
+              let sign = if $is_neg && ($int_part != "0" || $frac_part != "00") { "-" } else { "" }
+              root = $sign + $int_part + "." + $frac_part
+            }
+
+            # Deterministic unit-specific Debezium timestamp conversions (no magnitude guessing):
+            # - ts_us / source.ts_us: integer microseconds since Unix epoch
+            # - ts_ms / source.ts_ms: integer milliseconds since Unix epoch (exact int64 * 1000)
+            # - PostgreSQL row TIMESTAMP: Debezium MicroTimestamp (integer microseconds)
+            # - PostgreSQL row TIMESTAMPTZ: Debezium ZonedTimestamp (RFC 3339 string)
+            map parse_micros_int {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64()
+              } else {
+                throw("expected integer microsecond timestamp, got type: " + $v.type())
+              }
+            }
+
+            map parse_millis_to_micros {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64() * 1000
+              } else {
+                throw("expected integer millisecond timestamp, got type: " + $v.type())
+              }
+            }
+
+            map parse_pg_timestamp_micros {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" {
+                $v.trim().ts_unix_micro()
+              } else {
+                throw("expected integer MicroTimestamp or RFC 3339 ZonedTimestamp, got type: " + $v.type())
+              }
+            }
+
+            let root_obj = if this.type() == "object" { this } else { throw("CDC event must be a JSON object") }
+            let env = if $root_obj.payload != null && $root_obj.payload.type() == "object" {
+              $root_obj.payload
+            } else {
+              $root_obj
+            }
+
+            let op_raw = $env.op.or("").string().lowercase()
+            let operation = match $op_raw {
+              "c" => "CREATE",
+              "r" => "READ",
+              "u" => "UPDATE",
+              "d" => "DELETE",
+              _ => throw("unsupported Debezium op: " + $op_raw),
+            }
+
+            let before = if $env.before != null {
+              if $env.before.type() == "object" { $env.before } else { throw("before must be an object or null") }
+            } else {
+              null
+            }
+            let after = if $env.after != null {
+              if $env.after.type() == "object" { $env.after } else { throw("after must be an object or null") }
+            } else {
+              null
+            }
+            let src = if $env.source != null && $env.source.type() == "object" { $env.source } else { {} }
+
+            let row_ok = match $op_raw {
+              "u" => if $before != null && $after != null {
+                true
+              } else {
+                throw("UPDATE event requires both before and after rows")
+              },
+              "d" => if $before != null {
+                true
+              } else {
+                throw("DELETE event requires before row")
+              },
+              _ => if $after != null {
+                true
+              } else {
+                throw("CREATE/READ event requires after row")
+              },
+            }
+            let row = if $op_raw == "d" { $before } else { $after }
+
+            let listing_id = if $row.listing_id != null {
+              $row.listing_id.apply("parse_int64")
+            } else {
+              throw("missing required field: listing_id")
+            }
+            let pincode_id = if $row.pincode_id != null {
+              $row.pincode_id.apply("parse_int64")
+            } else {
+              throw("missing required field: pincode_id")
+            }
+
+            let event_timestamp = if $src.ts_us != null {
+              $src.ts_us.apply("parse_micros_int")
+            } else if $env.ts_us != null {
+              $env.ts_us.apply("parse_micros_int")
+            } else if $src.ts_ms != null {
+              $src.ts_ms.apply("parse_millis_to_micros")
+            } else if $env.ts_ms != null {
+              $env.ts_ms.apply("parse_millis_to_micros")
+            } else {
+              throw("missing Debezium event timestamp (expected source.ts_us, ts_us, source.ts_ms, or ts_ms)")
+            }
+
+            let previous_price = if $before != null && $before.latest_price != null {
+              $before.latest_price.apply("parse_decimal_12_2")
+            } else {
+              null
+            }
+            let current_price = if $after != null && $after.latest_price != null {
+              $after.latest_price.apply("parse_decimal_12_2")
+            } else {
+              null
+            }
+
+            let previous_availability_status_id = if $before != null && $before.availability_status_id != null {
+              $before.availability_status_id.apply("parse_int32")
+            } else {
+              null
+            }
+            let current_availability_status_id = if $after != null && $after.availability_status_id != null {
+              $after.availability_status_id.apply("parse_int32")
+            } else {
+              null
+            }
+
+            let observed_at = if $row.observed_at != null {
+              $row.observed_at.apply("parse_pg_timestamp_micros")
+            } else {
+              null
+            }
+            let updated_at = if $row.updated_at != null {
+              $row.updated_at.apply("parse_pg_timestamp_micros")
+            } else {
+              null
+            }
+
+            let id_seed = if $src.lsn != null {
+              [
+                "lsn",
+                $src.db.or("").string(),
+                $src.schema.or("").string(),
+                $src.table.or("").string(),
+                $src.lsn.string(),
+                $src.txId.or("").string(),
+                $op_raw,
+                $listing_id.string(),
+                $pincode_id.string()
+              ].join("|")
+            } else {
+              [
+                "row",
+                $src.db.or("").string(),
+                $src.schema.or("").string(),
+                $src.table.or("").string(),
+                $op_raw,
+                $listing_id.string(),
+                $pincode_id.string(),
+                $event_timestamp.string(),
+                $previous_price.or("null").string(),
+                $current_price.or("null").string(),
+                $previous_availability_status_id.or("null").string(),
+                $current_availability_status_id.or("null").string(),
+                $observed_at.or("null").string(),
+                $updated_at.or("null").string()
+              ].join("|")
+            }
+            let event_id = $id_seed.hash("sha256").encode("hex")
+
+            meta event_id = $event_id
+            meta operation = $operation
+            meta msg_key = $listing_id.string() + ":" + $pincode_id.string()
+            meta error_stage = "encode"
+
+            root = {
+              "event_id": $event_id,
+              "listing_id": $listing_id,
+              "pincode_id": $pincode_id,
+              "operation": $operation,
+              "event_timestamp": $event_timestamp,
+              "previous_price": $previous_price,
+              "current_price": $current_price,
+              "previous_availability_status_id": $previous_availability_status_id,
+              "current_availability_status_id": $current_availability_status_id,
+              "observed_at": $observed_at,
+              "updated_at": $updated_at
+            }
+        - schema_registry_encode:
+            url: ${SCHEMA_REGISTRY_URL:http://redpanda:8081}
+            subject: product-price-cdc-value
+            avro:
+              raw_json: true
+              input_encoding: native
+        - mapping: |
+            meta error_stage = ""
+            meta is_valid = "true"
+    - catch:
+        - log:
+            level: ERROR
+            message: 'Price CDC processing failed stage=${! meta("error_stage").or("unknown") } event_id=${! meta("event_id").or("") } error=${! error() }'
+        - mapping: |
+            meta is_valid = "false"
+            meta http_content_type = "application/json"
+            meta http_status_code = if meta("error_stage") == "encode" { "502" } else { "400" }
+            root = {
+              "status": "error",
+              "stage": meta("error_stage").or("transform"),
+              "event_id": meta("event_id").or(""),
+              "error": error().or("processing failed")
+            }
+
+output:
+  switch:
+    retry_until_success: false
+    cases:
+      - check: meta("is_valid") == "true"
+        output:
+          fallback:
+            - kafka_franz:
+                seed_brokers:
+                  - ${REDPANDA_BROKERS:redpanda:9092}
+                topic: product-price-cdc
+                key: ${! meta("msg_key") }
+                acks: all
+                idempotent_write: true
+                timeout: 5s
+                record_retries: 1
+                record_delivery_timeout: 10s
+            - sync_response: {}
+              processors:
+                - log:
+                    level: ERROR
+                    message: 'Price CDC publish failed topic=product-price-cdc event_id=${! meta("event_id").or("") } error=${! meta("fallback_error").or("unknown") }'
+                - mapping: |
+                    meta http_status_code = "502"
+                    meta http_content_type = "application/json"
+                    root = {
+                      "status": "error",
+                      "stage": "publish",
+                      "event_id": meta("event_id").or(""),
+                      "error": meta("fallback_error").or("failed to publish event to product-price-cdc")
+                    }
+      - output:
+          sync_response: {}

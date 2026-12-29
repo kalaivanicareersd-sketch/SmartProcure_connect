@@ -1,0 +1,36 @@
+{
+  "payload": {
+    "before": {
+      "listing_id": 3,
+      "pincode_id": 1,
+      "latest_price": "129.99",
+      "availability_status_id": 1,
+      "observed_at": 1798527540123456,
+      "updated_at": 1798527540123456
+    },
+    "after": {
+      "listing_id": 3,
+      "pincode_id": 1,
+      "latest_price": "119.50",
+      "availability_status_id": 1,
+      "observed_at": 1798527600654321,
+      "updated_at": 1798527600654321
+    },
+    "source": {
+      "version": "2.7.0.Final",
+      "connector": "postgresql",
+      "name": "smartprocure",
+      "ts_ms": 1798527600655,
+      "ts_us": 1798527600655123,
+      "snapshot": "false",
+      "db": "SmartProcure",
+      "schema": "public",
+      "table": "listing_availability",
+      "txId": 48291,
+      "lsn": 274877906944
+    },
+    "op": "u",
+    "ts_ms": 1798527600660,
+    "ts_us": 1798527600660456
+  }
+}

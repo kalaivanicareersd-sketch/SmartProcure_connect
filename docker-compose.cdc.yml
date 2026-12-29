@@ -1,0 +1,43 @@
+services:
+  price-cdc-connect:
+    image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:v4.108.0}
+    container_name: smartprocure-price-cdc-connect
+    environment:
+      REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
+      SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL:-http://redpanda:8081}
+      HTTP_ADDRESS: ${HTTP_ADDRESS:-0.0.0.0:8012}
+      ADMIN_HTTP_ADDRESS: ${ADMIN_HTTP_ADDRESS:-0.0.0.0:4113}
+    ports:
+      - "127.0.0.1:8012:8012"
+    volumes:
+      - ./connect/transform_price_cdc.yaml:/configs/transform_price_cdc.yaml:ro
+    networks:
+      - grocery-lakehouse
+    command:
+      - run
+      - /configs/transform_price_cdc.yaml
+    restart: unless-stopped
+
+  debezium-price-cdc:
+    image: quay.io/debezium/server:3.5
+    container_name: smartprocure-price-cdc-debezium
+    depends_on:
+      - price-cdc-connect
+    env_file:
+      - path: .env.cdc
+        required: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./debezium/application.properties:/debezium/config/application.properties:ro
+      - debezium-price-cdc-data:/debezium/data
+    networks:
+      - grocery-lakehouse
+    restart: unless-stopped
+
+networks:
+  grocery-lakehouse:
+    external: true
+
+volumes:
+  debezium-price-cdc-data:
