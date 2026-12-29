@@ -84,6 +84,8 @@ pipeline:
                     root.price_change = 0.0
                     root.price_direction = "unchanged"
                     root.available_quantity = random_int(min: 30, max: 200)
+                    root.last_price_changed_at = $ts
+                    root.last_stock_changed_at = $ts
                     root.observed_at = $ts
                 - archive:
                     format: json_array
@@ -101,9 +103,17 @@ pipeline:
                 format: json_array
             - mapping: |
                 let ts = now()
+                let now_sec = $ts.ts_unix()
                 let cur_price = this.price.number()
                 let init_price = this.initial_price.number()
-                let should_change = random_int(min: 1, max: 100) <= 35
+                let last_price_ts = this.last_price_changed_at.or($ts)
+                let elapsed_price = $now_sec - $last_price_ts.ts_unix()
+
+                let cat_id = this.category_id.or(2).number()
+                let price_cooldown = match $cat_id { 1 => 3600, 3 => 3600, 4 => 7200, _ => 14400 }
+                let price_prob = match $cat_id { 1 => 20, 3 => 15, 4 => 10, _ => 5 }
+
+                let should_change = ($elapsed_price >= $price_cooldown) && (random_int(min: 1, max: 1000) <= $price_prob)
                 let pct = (random_int(min: 0, max: 600) - 300) / 10000
                 let candidate = if $should_change { (($cur_price * (1 + $pct)) * 100).round() / 100 } else { $cur_price }
                 let lower = (($init_price * 0.75) * 100).round() / 100
@@ -113,7 +123,9 @@ pipeline:
                 let direction = if $diff > 0 { "increase" } else if $diff < 0 { "decrease" } else { "unchanged" }
 
                 let cur_stock = this.available_quantity.number()
-                let stock_change = random_int(min: 1, max: 100) <= 30
+                let last_stock_ts = this.last_stock_changed_at.or($ts)
+                let elapsed_stock = $now_sec - $last_stock_ts.ts_unix()
+                let stock_change = ($elapsed_stock >= 300) && (random_int(min: 1, max: 100) <= 15)
                 let dec = $cur_stock - random_int(min: 1, max: 10)
                 let new_stock = if $stock_change {
                   if $cur_stock <= 5 {
@@ -128,12 +140,13 @@ pipeline:
                 let status_id = if $new_stock <= 0 { 3 } else if $new_stock <= 10 { 2 } else { 1 }
 
                 root = this
-                root.event_id = uuid_v4()
                 root.previous_price = $cur_price
                 root.price = $new_price
                 root.price_change = $diff
                 root.price_direction = $direction
+                root.last_price_changed_at = if $diff != 0 { $ts } else { $last_price_ts }
                 root.available_quantity = $new_stock
+                root.last_stock_changed_at = if $stock_change { $ts } else { $last_stock_ts }
                 root.availability_status_id = $status_id
                 root.observed_at = $ts
             - archive:
@@ -148,13 +161,12 @@ pipeline:
         - processors:
             - mapping: root = []
     - mapping: |
-        let pin = meta("req_pincode_id")
-        let pid = meta("req_product_id")
-        let sku = meta("req_sku")
+        let pin = meta("req_pincode_id").or("")
+        let pid = meta("req_product_id").or("")
+        let sku = meta("req_sku").or("")
         let filtered = this.filter(item -> ($pin == "" || item.pincode_id.string() == $pin) && ($pid == "" || item.product_id.string() == $pid) && ($sku == "" || item.platform_sku.string() == $sku))
         root.marketplace = "AmazonFresh"
         root.offers = $filtered.map_each(i -> {
-          "eventId": i.event_id,
           "asin_sku": i.platform_sku,
           "listingId": i.listing_id,
           "productId": i.product_id,

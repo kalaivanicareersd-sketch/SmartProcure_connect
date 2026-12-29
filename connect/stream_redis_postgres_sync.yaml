@@ -1,0 +1,79 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4113
+
+input:
+  kafka:
+    addresses:
+      - ${REDPANDA_BROKERS}
+    topics:
+      - product-observations
+    consumer_group: smartprocure-redis-pg-sync
+
+pipeline:
+  processors:
+    - schema_registry_decode:
+        url: ${SCHEMA_REGISTRY_URL}
+    - mapping: |
+        meta obs_key = "smartprocure:latest:" + this.listing_id.string() + ":" + this.pincode_id.string()
+        meta listing_id = this.listing_id.string()
+        meta pincode_id = this.pincode_id.string()
+        meta new_price = this.price.number()
+        meta new_status = this.availability_status_id.number()
+        meta observed_at_us = this.observed_at.number()
+        root = this
+    - branch:
+        processors:
+          - cache:
+              resource: redis_store
+              operator: get
+              key: ${! meta("obs_key") }
+          - catch:
+              - mapping: 'root = {"price": -1, "availability_status_id": -1}'
+        result_map: |
+          meta prev_price = this.price.or(-1).number()
+          meta prev_status = this.availability_status_id.or(-1).number()
+    - mapping: |
+        let changed = (meta("new_price").number() != meta("prev_price").number()) || (meta("new_status").number() != meta("prev_status").number())
+        meta is_changed = if $changed { "true" } else { "false" }
+        root = this
+    - switch:
+        - check: meta("is_changed") == "true"
+          processors:
+            - branch:
+                processors:
+                  - cache:
+                      resource: redis_store
+                      operator: set
+                      key: ${! meta("obs_key") }
+                      value: ${! content().string() }
+            - sql_raw:
+                driver: postgres
+                dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
+                query: |
+                  UPDATE listing_availability
+                  SET latest_price = $1,
+                      availability_status_id = $2,
+                      observed_at = to_timestamp($3 / 1000000.0),
+                      updated_at = NOW()
+                  WHERE listing_id = $4 AND pincode_id = $5;
+                args_mapping: |
+                  root = [
+                    meta("new_price").number(),
+                    meta("new_status").number(),
+                    meta("observed_at_us").number(),
+                    meta("listing_id").number(),
+                    meta("pincode_id").number()
+                  ]
+
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: product-observations-dlq
+      - output:
+          drop: {}

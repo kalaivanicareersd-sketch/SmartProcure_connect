@@ -35,7 +35,9 @@ pipeline:
             "channel": this.channel.string(),
             "event_status": this.event_status.string(),
             "failure_reason": if this.failure_reason != null { {"string": this.failure_reason.string()} } else { null },
-            "event_timestamp": this.event_timestamp.or(now()).string()
+            "event_timestamp": (this.event_timestamp.or(now()).ts_unix_nano() / 1000).floor(),
+            "title": if this.title != null { {"string": this.title.string()} } else { null },
+            "message": if this.message != null { {"string": this.message.string()} } else { null }
           }
         } else {
           {
@@ -48,7 +50,7 @@ pipeline:
           processors:
             - schema_registry_encode:
                 url: ${SCHEMA_REGISTRY_URL}
-                subject: user-notification-events-value
+                subject: notification-status-events-value
                 avro_raw_json: true
     - branch:
         processors:
@@ -63,7 +65,7 @@ output:
           kafka:
             addresses:
               - ${REDPANDA_BROKERS}
-            topic: user-notification-events
+            topic: notification-status-events
             key: ${! meta("msg_key") }
       - output:
           kafka:

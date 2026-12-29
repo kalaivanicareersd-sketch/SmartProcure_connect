@@ -10,34 +10,44 @@ if [[ -f .env ]]; then
   set +a
 fi
 
-SCHEMA_REGISTRY_URL="${SCHEMA_REGISTRY_URL:-http://localhost:18081}"
+REGISTRY="${SCHEMA_REGISTRY_URL:-http://localhost:18081}"
 
-echo "1/2 Creating Redpanda Iceberg & DLQ topics..."
-for topic in product-observations user-events user-notification-events; do
-  docker exec redpanda-0 rpk topic create "$topic" -p 3 -r 3 \
-    -c redpanda.iceberg.mode=value_schema_id_prefix \
-    -c redpanda.iceberg.target.lag.ms=15000 || true
-done
+echo "1/2 Creating 10 SmartProcure Redpanda topics..."
+existing=$(docker exec redpanda-0 rpk topic list)
 
-for topic in product-price-cdc user-notifications normalization-sku-dlq user-notifications-dlq; do
-  docker exec redpanda-0 rpk topic create "$topic" -p 1 -r 3 || true
-done
-
-echo "2/2 Registering Avro schemas in Schema Registry ($SCHEMA_REGISTRY_URL)..."
-register_schema() {
-  local subject="$1"
-  local file="$2"
-  local payload
-  payload=$(python3 -c 'import json,sys; print(json.dumps({"schema": open(sys.argv[1]).read()}))' "$file")
-  echo -n "  $subject -> "
-  curl -sS -X POST -H "Content-Type: application/vnd.schemaregistry.v1+json" \
-    --data "$payload" \
-    "${SCHEMA_REGISTRY_URL}/subjects/${subject}/versions"
-  echo
+create_topic() {
+  local topic="$1"
+  local partitions="$2"
+  if printf '%s\n' "$existing" | awk -v t="$topic" '$1 == t {found=1} END {exit !found}'; then
+    printf '  Already exists: %s\n' "$topic"
+  else
+    docker exec redpanda-0 rpk topic create "$topic" --partitions "$partitions" --replicas 3
+  fi
 }
 
-register_schema "product-observations-value" "schemas/product_observations.avsc"
-register_schema "user-events-value" "schemas/user_events.avsc"
-register_schema "user-notification-events-value" "schemas/user_notifications.avsc"
+# Business topics
+create_topic "product-observations" 8
+create_topic "product-price-cdc" 3
+create_topic "user-notification-events" 3
+create_topic "notification-status-events" 3
+create_topic "user-events" 3
 
-echo "Done! Topics & schemas ready."
+# DLQ topics
+create_topic "normalization-sku-dlq" 1
+create_topic "product-observations-dlq" 1
+create_topic "user-notification-events-dlq" 1
+create_topic "notification-status-events-dlq" 1
+create_topic "user-events-dlq" 1
+
+echo "2/2 Registering 5 Avro schemas in Schema Registry ($REGISTRY)..."
+for topic in product-observations product-price-cdc user-notification-events notification-status-events user-events; do
+  subject="${topic}-value"
+  payload=$(python3 -c 'import json,sys; print(json.dumps({"schemaType":"AVRO","schema":open(sys.argv[1]).read()}))' "schemas/${topic}.avsc")
+  printf '  Registering %s -> ' "$subject"
+  curl --fail-with-body -sS -X POST "$REGISTRY/subjects/$subject/versions" \
+    -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+    --data-binary "$payload"
+  echo
+done
+
+echo "Done! All 10 topics and 5 schemas ready."

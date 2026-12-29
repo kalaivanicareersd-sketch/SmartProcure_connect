@@ -31,8 +31,8 @@ pipeline:
             "event_type": this.event_type.string(),
             "listing_id": if this.listing_id != null { {"long": this.listing_id.number()} } else { null },
             "search_query": if this.search_query != null { {"string": this.search_query.string()} } else { null },
-            "quantity": if this.quantity != null { {"double": this.quantity.number()} } else { null },
-            "event_timestamp": this.event_timestamp.or(now()).string()
+            "quantity": if this.quantity != null { {"bytes": (this.quantity.number() * 100).round() / 100} } else { null },
+            "event_timestamp": (this.event_timestamp.or(now()).ts_unix_nano() / 1000).floor()
           }
         } else {
           {

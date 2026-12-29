@@ -1,7 +1,7 @@
 {
   "type": "record",
-  "name": "UserNotification",
-  "namespace": "com.smartprocure.events",
+  "name": "NotificationStatusEvent",
+  "namespace": "smartprocure.events",
   "fields": [
     {"name": "notification_event_id", "type": "string"},
     {"name": "notification_id", "type": "string"},
@@ -12,6 +12,8 @@
     {"name": "channel", "type": "string"},
     {"name": "event_status", "type": "string"},
     {"name": "failure_reason", "type": ["null", "string"], "default": null},
-    {"name": "event_timestamp", "type": "string"}
+    {"name": "event_timestamp", "type": {"type": "long", "logicalType": "timestamp-micros"}},
+    {"name": "title", "type": ["null", "string"], "default": null},
+    {"name": "message", "type": ["null", "string"], "default": null}
   ]
 }

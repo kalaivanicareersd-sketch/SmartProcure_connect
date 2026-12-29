@@ -1,0 +1,54 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4114
+
+input:
+  kafka:
+    addresses:
+      - ${REDPANDA_BROKERS}
+    topics:
+      - debezium.public.listing_availability
+    consumer_group: smartprocure-cdc-normalizer
+
+pipeline:
+  processors:
+    - mapping: |
+        let envelope = if this.payload != null { this.payload } else { this }
+        let op_raw = $envelope.op.or("u")
+        let op = match $op_raw { "c" => "insert", "r" => "snapshot", "d" => "delete", _ => "update" }
+        let before = $envelope.before
+        let after = $envelope.after
+        let row = if $after != null { $after } else { $before }
+
+        meta msg_key = $row.listing_id.or("unknown").string() + ":" + $row.pincode_id.or("unknown").string()
+        root.event_id = uuid_v4()
+        root.listing_id = $row.listing_id.number()
+        root.pincode_id = $row.pincode_id.number()
+        root.operation = $op
+        root.event_timestamp = if $envelope.ts_ms != null { ($envelope.ts_ms.number() * 1000).floor() } else { (now().ts_unix_nano() / 1000).floor() }
+        root.previous_price = if $before != null && $before.latest_price != null { {"bytes": ($before.latest_price.number() * 100).round() / 100} } else { null }
+        root.current_price = if $after != null && $after.latest_price != null { {"bytes": ($after.latest_price.number() * 100).round() / 100} } else { null }
+        root.previous_availability_status_id = if $before != null && $before.availability_status_id != null { {"int": $before.availability_status_id.number()} } else { null }
+        root.current_availability_status_id = if $after != null && $after.availability_status_id != null { {"int": $after.availability_status_id.number()} } else { null }
+        root.observed_at = if $row.observed_at != null { {"long": ($row.observed_at.ts_unix_nano() / 1000).floor()} } else { null }
+        root.updated_at = if $row.updated_at != null { {"long": ($row.updated_at.ts_unix_nano() / 1000).floor()} } else { null }
+    - schema_registry_encode:
+        url: ${SCHEMA_REGISTRY_URL}
+        subject: product-price-cdc-value
+        avro_raw_json: true
+
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: product-observations-dlq
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: product-price-cdc
+            key: ${! meta("msg_key") }

@@ -1,0 +1,101 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4115
+
+input:
+  kafka:
+    addresses:
+      - ${REDPANDA_BROKERS}
+    topics:
+      - product-price-cdc
+    consumer_group: smartprocure-alert-evaluator
+
+pipeline:
+  processors:
+    - schema_registry_decode:
+        url: ${SCHEMA_REGISTRY_URL}
+    - mapping: |
+        meta listing_id = this.listing_id.string()
+        meta pincode_id = this.pincode_id.string()
+        meta cur_price = if this.current_price != null { this.current_price.number() } else { -1 }
+        meta prev_price = if this.previous_price != null { this.previous_price.number() } else { -1 }
+        meta cur_status = if this.current_availability_status_id != null { this.current_availability_status_id.number() } else { -1 }
+        meta prev_status = if this.previous_availability_status_id != null { this.previous_availability_status_id.number() } else { -1 }
+        root = this
+    - sql_raw:
+        driver: postgres
+        dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
+        query: |
+          SELECT
+            pa.alert_id,
+            pa.user_id,
+            pa.listing_id,
+            pa.alert_type_id,
+            pa.target_price,
+            p.product_name,
+            pf.platform_name
+          FROM product_alerts pa
+          JOIN product_listings pl ON pa.listing_id = pl.listing_id
+          JOIN products p ON pl.product_id = p.product_id
+          JOIN platforms pf ON pl.platform_id = pf.platform_id
+          WHERE pa.listing_id = $1
+            AND pa.pincode_id = $2
+            AND pa.is_active = true
+            AND (
+              (pa.alert_type_id = 1 AND $3 >= 0 AND pa.target_price IS NOT NULL AND $3 <= pa.target_price)
+              OR
+              (pa.alert_type_id = 2 AND $4 != 3 AND $5 = 3)
+            );
+        args_mapping: |
+          root = [
+            meta("listing_id").number(),
+            meta("pincode_id").number(),
+            meta("cur_price").number(),
+            meta("cur_status").number(),
+            meta("prev_status").number()
+          ]
+    - switch:
+        - check: content().string().has_prefix("[") && content().length() > 2
+          processors:
+            - unarchive:
+                format: json_array
+            - mapping: |
+                let ts_us = (now().ts_unix_nano() / 1000).floor()
+                let is_drop = this.alert_type_id.number() == 1
+                meta msg_key = this.user_id.string()
+                root.event_id = uuid_v4()
+                root.notification_id = uuid_v4()
+                root.user_id = this.user_id.number()
+                root.alert_id = this.alert_id.number()
+                root.alert_type_id = this.alert_type_id.number()
+                root.listing_id = this.listing_id.number()
+                root.channel = "IN_APP"
+                root.title = if $is_drop { "Price Drop Alert: " + this.product_name } else { "Back in Stock: " + this.product_name }
+                root.message = if $is_drop {
+                  this.product_name + " on " + this.platform_name + " is now ₹" + meta("cur_price").string() + " (target ₹" + this.target_price.string() + ")"
+                } else {
+                  this.product_name + " on " + this.platform_name + " is back in stock!"
+                }
+                root.event_timestamp = $ts_us
+            - schema_registry_encode:
+                url: ${SCHEMA_REGISTRY_URL}
+                subject: user-notification-events-value
+                avro_raw_json: true
+        - processors:
+            - mapping: 'root = deleted()'
+
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-notification-events-dlq
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-notification-events
+            key: ${! meta("msg_key") }

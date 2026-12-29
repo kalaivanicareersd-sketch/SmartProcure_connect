@@ -30,10 +30,14 @@ rpk connect run -e .env -r resources/redis.yaml servers/platform_7_flipkart_minu
 rpk connect run -e .env -r resources/redis.yaml servers/platform_8_dmart_ready.yaml
 
 
-4. Start the Redpanda Connect Ingestion Pipelines
--------------------------------------------------
+4. Start the Redpanda Connect Pipelines
+---------------------------------------
 cd /home/aximsoft/SmartProcure_connect
 rpk connect run -e .env connect/poll_8_platforms.yaml
+rpk connect run -e .env -r resources/redis.yaml connect/stream_redis_postgres_sync.yaml
+rpk connect run -e .env -r resources/redis.yaml connect/postgres_cdc_price_changes.yaml
+rpk connect run -e .env connect/alert_evaluator.yaml
+rpk connect run -e .env connect/notification_delivery.yaml
 rpk connect run -e .env connect/ingest_user_events.yaml
 rpk connect run -e .env connect/ingest_user_notifications.yaml
 

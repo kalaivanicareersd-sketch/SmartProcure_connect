@@ -1,0 +1,78 @@
+http:
+  enabled: true
+  address: 127.0.0.1:4116
+
+input:
+  kafka:
+    addresses:
+      - ${REDPANDA_BROKERS}
+    topics:
+      - user-notification-events
+    consumer_group: smartprocure-notification-delivery
+
+pipeline:
+  processors:
+    - schema_registry_decode:
+        url: ${SCHEMA_REGISTRY_URL}
+    - mapping: |
+        meta orig_notification_id = this.notification_id.string()
+        meta user_id = this.user_id.string()
+        meta alert_id = this.alert_id.string()
+        meta alert_type_id = this.alert_type_id.string()
+        meta listing_id = this.listing_id.string()
+        meta channel = this.channel.string()
+        meta title = this.title.string()
+        meta message = this.message.string()
+        root = this
+    - sql_raw:
+        driver: postgres
+        dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
+        query: |
+          INSERT INTO user_notifications (user_id, alert_id, listing_id, alert_type_id, title, message, channel, is_read, created_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, false, NOW())
+          RETURNING notification_id;
+        args_mapping: |
+          root = [
+            meta("user_id").number(),
+            meta("alert_id").number(),
+            meta("listing_id").number(),
+            meta("alert_type_id").number(),
+            meta("title"),
+            meta("message"),
+            meta("channel")
+          ]
+    - mapping: |
+        let db_id = if this.type() == "array" && this.length() > 0 { this.index(0).notification_id.string() } else { meta("orig_notification_id") }
+        meta msg_key = meta("user_id")
+        root.notification_event_id = uuid_v4()
+        root.notification_id = $db_id
+        root.user_id = meta("user_id").number()
+        root.alert_id = meta("alert_id").number()
+        root.alert_type_id = meta("alert_type_id").number()
+        root.listing_id = meta("listing_id").number()
+        root.channel = meta("channel")
+        root.event_status = if errored() { "FAILED" } else { "SENT" }
+        root.failure_reason = if errored() { {"string": error()} } else { null }
+        root.event_timestamp = (now().ts_unix_nano() / 1000).floor()
+        root.title = {"string": meta("title")}
+        root.message = {"string": meta("message")}
+    - schema_registry_encode:
+        url: ${SCHEMA_REGISTRY_URL}
+        subject: notification-status-events-value
+        avro_raw_json: true
+
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-notification-events-dlq
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: notification-status-events
+            key: ${! meta("msg_key") }

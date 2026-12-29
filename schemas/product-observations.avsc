@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "ProductObservation",
+  "namespace": "smartprocure.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "listing_id", "type": "long"},
+    {"name": "pincode_id", "type": "long"},
+    {"name": "price", "type": {"type": "bytes", "logicalType": "decimal", "precision": 12, "scale": 2}},
+    {"name": "available_quantity", "type": {"type": "bytes", "logicalType": "decimal", "precision": 12, "scale": 2}},
+    {"name": "availability_status_id", "type": "int"},
+    {"name": "observed_at", "type": {"type": "long", "logicalType": "timestamp-micros"}}
+  ]
+}
