@@ -197,10 +197,10 @@
         </g>
 
         <!-- 2. product-price-cdc -->
-        <g class="flow-node" data-flows="alert">
-          <rect x="340" y="264" width="230" height="64" rx="28" fill="#ECFDF5" stroke="#059669" stroke-dasharray="5 3" stroke-width="1.8"/>
-          <text x="455" y="291" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#047857">product-price-cdc</text>
-          <text x="455" y="310" text-anchor="middle" font-size="11" fill="#047857">Stream-Only (CDC Trigger · No Iceberg)</text>
+        <g class="flow-node" data-flows="alert product-hist">
+          <rect x="340" y="264" width="230" height="64" rx="28" fill="#ECFEFF" stroke="#0891B2" stroke-width="2"/>
+          <text x="455" y="291" text-anchor="middle" font-size="12" font-weight="700" font-family="monospace" fill="#0E7490">product-price-cdc</text>
+          <text x="455" y="310" text-anchor="middle" font-size="11" fill="#0E7490">Iceberg-Enabled · Price &amp; Stock Changes</text>
         </g>
 
         <!-- 3. user-notification-events (Stream-Only) -->
@@ -274,7 +274,7 @@
           <rect x="670" y="254" width="240" height="82" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
           <text x="790" y="276" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">REDPANDA STREAMS</text>
           <text x="790" y="295" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Compare with Redis Latest Price</text>
-          <text x="790" y="314" text-anchor="middle" font-size="12" fill="#047857">If changed → Update Redis &amp; Postgres</text>
+          <text x="790" y="314" text-anchor="middle" font-size="12" fill="#047857">If changed → Redis, Postgres &amp; CDC</text>
         </g>
 
         <!-- 3. Alert Evaluator -->
@@ -292,22 +292,21 @@
           <text x="790" y="477" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">Redpanda Connect</text>
         </g>
 
-        <!-- 5. Connect Ingestion (:8010 / :8011) -->
-        <g class="flow-node" data-flows="status user dlq">
+        <!-- 5. Connect Ingestion (:8010) -->
+        <g class="flow-node" data-flows="user dlq">
           <rect x="670" y="512" width="240" height="114" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.8"/>
-          <text x="790" y="538" text-anchor="middle" font-size="12" font-weight="700" fill="#6D28D9">Connect Event &amp; Notif Ingest</text>
-          <text x="790" y="558" text-anchor="middle" font-size="11" fill="#0F172A">POST :8010/events → user-events</text>
-          <text x="790" y="576" text-anchor="middle" font-size="10.5" fill="#0F172A">:8011/notifications → notification-status-events</text>
-          <text x="790" y="598" text-anchor="middle" font-size="11" font-weight="600" fill="#7C3AED">Avro-Encoded via Schema Registry</text>
+          <text x="790" y="538" text-anchor="middle" font-size="12" font-weight="700" fill="#6D28D9">Connect User Event Ingest</text>
+          <text x="790" y="564" text-anchor="middle" font-size="11" fill="#0F172A">POST :8010/events → user-events</text>
+          <text x="790" y="594" text-anchor="middle" font-size="11" font-weight="600" fill="#7C3AED">Avro-Encoded via Schema Registry</text>
         </g>
 
-        <!-- Postgres CDC Connector -->
-        <g class="flow-node" data-flows="alert">
-          <rect x="655" y="660" width="270" height="96" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.6"/>
-          <text x="790" y="683" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">POSTGRES CDC CONNECTOR</text>
-          <rect x="670" y="694" width="240" height="50" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.4"/>
-          <text x="790" y="715" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Redpanda Connect (Debezium)</text>
-          <text x="790" y="733" text-anchor="middle" font-size="12" fill="#475569">Watches price updates → product-price-cdc</text>
+        <!-- Postgres CDC Connector (Bypassed) -->
+        <g class="flow-node" data-flows="alert" opacity="0.55">
+          <rect x="655" y="660" width="270" height="96" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-dasharray="5 4" stroke-width="1.4"/>
+          <text x="790" y="683" text-anchor="middle" font-size="12" font-weight="700" fill="#64748B">POSTGRES CDC (BYPASSED)</text>
+          <rect x="670" y="694" width="240" height="50" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+          <text x="790" y="715" text-anchor="middle" font-size="12" font-weight="600" fill="#64748B">Direct Emit from Streams</text>
+          <text x="790" y="733" text-anchor="middle" font-size="11" fill="#64748B">stream_redis_postgres_sync → product-price-cdc</text>
         </g>
 
         <!-- ================= COLUMN 4: DLQs, REDIS, NOTIF, ICEBERG, ADP ================= -->
@@ -349,7 +348,7 @@
           <text x="1195" y="439" text-anchor="middle" font-size="12" fill="#475569">Push / In-App / Email</text>
 
           <rect x="1038" y="458" width="314" height="46" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.8"/>
-          <text x="1195" y="478" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Delivery Result (:8011/notifications)</text>
+          <text x="1195" y="478" text-anchor="middle" font-size="12" font-weight="600" fill="#0F172A">Delivery Result (Connect Direct)</text>
           <text x="1195" y="495" text-anchor="middle" font-size="11" fill="#475569">SENT / FAILED → notification-status-events</text>
         </g>
 
@@ -401,16 +400,16 @@
         <!-- 2. NATIVE ICEBERG: PRODUCT OBSERVATIONS (CYAN #0891B2) -->
         <g class="flow-edge" data-flows="product-hist">
           <path d="M 570 198 L 667 198" stroke="#0891B2" stroke-width="2.5" fill="none" marker-end="url(#arrow-cyan)"/>
+          <path d="M 570 276 L 604 276 Q 612 276 612 268 L 612 214 Q 612 206 620 206 L 667 206" stroke="#0891B2" stroke-width="2.2" fill="none" marker-end="url(#arrow-cyan)"/>
           <path d="M 910 198 L 972 198 Q 980 198 980 206 L 980 583 Q 980 591 988 591 L 1035 591" stroke="#0891B2" stroke-width="2.5" fill="none" marker-end="url(#arrow-cyan)"/>
         </g>
 
-        <!-- 3. REDIS DIFF -> POSTGRES CDC -> ALERTS (GREEN #059669) -->
+        <!-- 3. REDIS DIFF -> DIRECT CDC -> ALERTS (GREEN #059669) -->
         <g class="flow-edge" data-flows="alert">
           <path d="M 570 222 L 622 222 Q 630 222 630 230 L 630 272 Q 630 280 638 280 L 667 280" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
           <path d="M 910 296 L 962 296 Q 970 296 970 304 L 970 318 Q 970 326 978 326 L 1035 326" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
           <path d="M 670 318 L 632 318 Q 624 318 624 326 L 624 708 Q 624 716 616 716 L 573 716" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
-          <path d="M 570 732 L 667 732" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
-          <path d="M 670 710 L 642 710 Q 634 710 634 702 L 634 298 Q 634 290 626 290 L 573 290" stroke="#059669" stroke-width="2.4" fill="none" marker-end="url(#arrow-green)"/>
+          <path d="M 670 296 L 573 296" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
           <path d="M 570 308 L 598 308 Q 606 308 606 316 L 606 364 Q 606 372 614 372 L 667 372" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
           <path d="M 670 396 L 648 396 Q 640 396 640 404 L 640 780 Q 640 788 632 788 L 573 788" stroke="#059669" stroke-width="2.2" stroke-dasharray="5 3" fill="none" marker-end="url(#arrow-green)"/>
           <path d="M 670 384 L 573 384" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-green)"/>
@@ -488,7 +487,7 @@
           Redis Diff → Postgres Update → CDC
         </div>
         <p class="text-slate-600 leading-relaxed">
-          Streams compares each observation against <strong>Redis</strong>. Changed prices update <strong>PostgreSQL</strong>, triggering <strong>Postgres CDC</strong> (<code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code>) to query <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code>.
+          Streams compares each observation against <strong>Redis</strong>. Changed prices/availability update <strong>Redis &amp; PostgreSQL</strong> and emit directly to Iceberg-enabled <code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code> to query <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code>.
         </p>
       </div>
       <div class="rounded-lg border border-slate-200 bg-white p-3.5 space-y-1 shadow-sm">
@@ -508,8 +507,8 @@
       all: '<span class="font-semibold">Overview:</span> Redpanda Connect normalizes &amp; Avro-encodes data into <strong>Iceberg-enabled topics</strong>; Redpanda brokers natively write Parquet to MinIO and commit snapshots to the Postgres-backed Iceberg REST Catalog.',
       ingest: '<span class="font-semibold text-[#2563EB]">1. Direct Fetch, Normalize &amp; Avro:</span> 8 Platform Servers (<code class="font-mono bg-slate-100 px-1 rounded">8001–8008</code>) → Connect poller normalizes &amp; Avro-encodes via Schema Registry (:18081) → <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code>.',
       'product-hist': '<span class="font-semibold text-[#0891B2]">2. Native Iceberg &amp; ML Forecasts:</span> Redpanda Iceberg Translator natively decodes <code class="font-mono bg-slate-100 px-1 rounded">product-observations</code> and writes Parquet to MinIO + Iceberg REST Catalog (no Connect Iceberg sink).',
-      alert: '<span class="font-semibold text-[#059669]">3. Redis Diff → Postgres CDC → Alerts:</span> Streams compares against Redis; if changed, updates Redis &amp; PostgreSQL → Postgres CDC emits <code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code> → Alert Evaluator queries PostgreSQL <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code> → <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code>.',
-      status: '<span class="font-semibold text-[#D97706]">4. Delivery Status (Iceberg Topic):</span> Notification Service posts delivery status to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8011/notifications</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">notification-status-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
+      alert: '<span class="font-semibold text-[#059669]">3. Redis Diff → Direct CDC → Alerts:</span> Streams compares against Redis; if price or availability changed, updates Redis &amp; PostgreSQL and emits directly to Iceberg-enabled <code class="font-mono bg-slate-100 px-1 rounded">product-price-cdc</code> → Alert Evaluator queries PostgreSQL <code class="font-mono bg-slate-100 px-1 rounded">User Alert Preferences</code> → <code class="font-mono bg-slate-100 px-1 rounded">user-notification-events</code>.',
+      status: '<span class="font-semibold text-[#D97706]">4. Delivery Status (Iceberg Topic):</span> <code class="font-mono bg-slate-100 px-1 rounded">notification_delivery.yaml</code> inserts into PostgreSQL (<code class="font-mono bg-slate-100 px-1 rounded">user_notifications</code>) and emits <code class="font-mono bg-slate-100 px-1 rounded">SENT</code>/<code class="font-mono bg-slate-100 px-1 rounded">FAILED</code> directly to <code class="font-mono bg-slate-100 px-1 rounded">notification-status-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
       user: '<span class="font-semibold text-[#7C3AED]">5. User Events (Iceberg Topic):</span> App sends activity to Connect (<code class="font-mono bg-slate-100 px-1 rounded">:8010/events</code>) → Avro-encoded to <code class="font-mono bg-slate-100 px-1 rounded">user-events</code> → Redpanda natively flushes to MinIO + Iceberg.',
       adp: '<span class="font-semibold text-[#DB2777]">6. Redpanda ADP &amp; AI:</span> AI Shopping Assistant calls Redpanda ADP (MCP + Auth + OTel), which queries Redis (live prices), PostgreSQL (budgets/baskets/pgvector), and Iceberg tables.',
       dlq: '<span class="font-semibold text-[#E11D48]">7. DLQs &amp; ~dlq Tables:</span> Connect ingestion routes invalid payloads to <code class="font-mono bg-slate-100 px-1 rounded">normalization-sku-dlq</code>; Iceberg-enabled topics route schema-invalid records to <code class="font-mono bg-slate-100 px-1 rounded">&lt;topic&gt;~dlq</code>.'

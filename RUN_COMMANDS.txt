@@ -35,11 +35,9 @@ rpk connect run -e .env -r resources/redis.yaml servers/platform_8_dmart_ready.y
 cd /home/aximsoft/SmartProcure_connect
 rpk connect run -e .env connect/poll_8_platforms.yaml
 rpk connect run -e .env -r resources/redis.yaml connect/stream_redis_postgres_sync.yaml
-rpk connect run -e .env -r resources/redis.yaml connect/postgres_cdc_price_changes.yaml
 rpk connect run -e .env connect/alert_evaluator.yaml
 rpk connect run -e .env connect/notification_delivery.yaml
 rpk connect run -e .env connect/ingest_user_events.yaml
-rpk connect run -e .env connect/ingest_user_notifications.yaml
 
 
 5. Quick Verification Commands
@@ -51,9 +49,8 @@ curl -s "http://127.0.0.1:8001/?pincode_id=1&product_id=1"
 docker exec smartprocure-redis redis-cli keys "smartprocure:*"
 docker exec smartprocure-redis redis-cli info memory | grep used_memory_human
 
-# Test User Events & Notification Events ingestion
-curl -s -X POST http://127.0.0.1:8010/events -H "Content-Type: application/json" -d '{"user_id":1,"event_type":"view","listing_id":10}'
-curl -s -X POST http://127.0.0.1:8011/notifications -H "Content-Type: application/json" -d '{"user_id":1,"alert_id":1,"alert_type_id":1,"listing_id":10,"channel":"PUSH","event_status":"SENT"}'
+# Test User Events ingestion
+curl -s -X POST http://127.0.0.1:8010/events -H "Content-Type: application/json" -d '{"user_id":1,"event_type":"PRODUCT_VIEW","listing_id":10}'
 
 # Query Iceberg tables in Spark
 docker exec -it grocery-spark spark-sql --conf spark.sql.catalogImplementation=in-memory -e "SHOW TABLES IN grocery.redpanda;"

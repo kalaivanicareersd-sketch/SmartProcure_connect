@@ -24,6 +24,11 @@ pipeline:
         let valid = this.user_id != null && this.event_type != null
         meta is_valid = if $valid { "true" } else { "false" }
         meta msg_key = this.user_id.or("unknown").string()
+        let q_cents = if $valid && this.quantity != null { (this.quantity.number() * 100).round() } else { 0 }
+        let qb0 = ($q_cents / 16777216).floor() % 256
+        let qb1 = ($q_cents / 65536).floor() % 256
+        let qb2 = ($q_cents / 256).floor() % 256
+        let qb3 = $q_cents % 256
         root = if $valid {
           {
             "event_id": this.event_id.or(uuid_v4()).string(),
@@ -31,7 +36,7 @@ pipeline:
             "event_type": this.event_type.string(),
             "listing_id": if this.listing_id != null { {"long": this.listing_id.number()} } else { null },
             "search_query": if this.search_query != null { {"string": this.search_query.string()} } else { null },
-            "quantity": if this.quantity != null { {"bytes": (this.quantity.number() * 100).round() / 100} } else { null },
+            "quantity": if this.quantity != null { {"bytes": "000000000000000000000000%02x%02x%02x%02x".format($qb0, $qb1, $qb2, $qb3).decode("hex")} } else { null },
             "event_timestamp": (this.event_timestamp.or(now()).ts_unix_nano() / 1000).floor()
           }
         } else {
@@ -46,7 +51,7 @@ pipeline:
             - schema_registry_encode:
                 url: ${SCHEMA_REGISTRY_URL}
                 subject: user-events-value
-                avro_raw_json: true
+                avro_raw_json: false
     - branch:
         processors:
           - mapping: 'root = {"status": "accepted"}'

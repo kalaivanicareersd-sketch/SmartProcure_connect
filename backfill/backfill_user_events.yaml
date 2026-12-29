@@ -17,12 +17,17 @@ pipeline:
         root.event_type = $doc.event_type.string()
         root.listing_id = if $doc.listing_id != null { {"long": $doc.listing_id.number()} } else { null }
         root.search_query = if $doc.search_query != null { {"string": $doc.search_query.string()} } else { null }
-        root.quantity = if $doc.quantity != null { {"bytes": ($doc.quantity.number() * 100).round() / 100} } else { null }
+        let cents = if $doc.quantity != null { ($doc.quantity.number() * 100).round() } else { 0 }
+        let b0 = ($cents / 16777216).floor() % 256
+        let b1 = ($cents / 65536).floor() % 256
+        let b2 = ($cents / 256).floor() % 256
+        let b3 = $cents % 256
+        root.quantity = if $doc.quantity != null { {"bytes": "000000000000000000000000%02x%02x%02x%02x".format($b0, $b1, $b2, $b3).decode("hex")} } else { null }
         root.event_timestamp = if $doc.event_timestamp.type() == "number" { $doc.event_timestamp.number() } else { ($doc.event_timestamp.ts_unix_nano() / 1000).floor() }
     - schema_registry_encode:
         url: ${SCHEMA_REGISTRY_URL}
         subject: user-events-value
-        avro_raw_json: true
+        avro_raw_json: false
 
 output:
   switch:

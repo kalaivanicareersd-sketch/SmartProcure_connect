@@ -92,13 +92,23 @@ pipeline:
         let valid = this.listing_id != null && this.pincode_id != null && this.price != null && this.available_quantity != null && this.availability_status_id != null && this.observed_at != null
         meta is_valid = if $valid { "true" } else { "false" }
         meta msg_key = this.listing_id.or("unknown").string() + ":" + this.pincode_id.or("unknown").string()
+        let p_cents = if $valid { (this.price.number() * 100).round() } else { 0 }
+        let pb0 = ($p_cents / 16777216).floor() % 256
+        let pb1 = ($p_cents / 65536).floor() % 256
+        let pb2 = ($p_cents / 256).floor() % 256
+        let pb3 = $p_cents % 256
+        let q_cents = if $valid { (this.available_quantity.number() * 100).round() } else { 0 }
+        let qb0 = ($q_cents / 16777216).floor() % 256
+        let qb1 = ($q_cents / 65536).floor() % 256
+        let qb2 = ($q_cents / 256).floor() % 256
+        let qb3 = $q_cents % 256
         root = if $valid {
           {
             "event_id": uuid_v4(),
             "listing_id": this.listing_id.number(),
             "pincode_id": this.pincode_id.number(),
-            "price": (this.price.number() * 100).round() / 100,
-            "available_quantity": (this.available_quantity.number() * 100).round() / 100,
+            "price": "000000000000000000000000%02x%02x%02x%02x".format($pb0, $pb1, $pb2, $pb3).decode("hex"),
+            "available_quantity": "000000000000000000000000%02x%02x%02x%02x".format($qb0, $qb1, $qb2, $qb3).decode("hex"),
             "availability_status_id": this.availability_status_id.number(),
             "observed_at": (this.observed_at.ts_unix_nano() / 1000).floor()
           }
@@ -115,7 +125,7 @@ pipeline:
             - schema_registry_encode:
                 url: ${SCHEMA_REGISTRY_URL}
                 subject: product-observations-value
-                avro_raw_json: true
+                avro_raw_json: false
 
 output:
   switch:

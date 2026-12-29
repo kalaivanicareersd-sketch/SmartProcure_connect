@@ -17,10 +17,33 @@ pipeline:
     - mapping: |
         meta listing_id = this.listing_id.string()
         meta pincode_id = this.pincode_id.string()
-        meta cur_price = if this.current_price != null { this.current_price.number() } else { -1 }
-        meta prev_price = if this.previous_price != null { this.previous_price.number() } else { -1 }
-        meta cur_status = if this.current_availability_status_id != null { this.current_availability_status_id.number() } else { -1 }
-        meta prev_status = if this.previous_availability_status_id != null { this.previous_availability_status_id.number() } else { -1 }
+
+        let cp_raw = if this.current_price != null { this.current_price."bytes.decimal".or(this.current_price.bytes).or(this.current_price) } else { null }
+        let cp_cents = if $cp_raw != null {
+          $cp_raw.encode("hex").split("").fold(0, item -> item.tally * 16 + match item.value {
+            "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4, "5" => 5, "6" => 6, "7" => 7,
+            "8" => 8, "9" => 9, "a" => 10, "b" => 11, "c" => 12, "d" => 13, "e" => 14, "f" => 15, _ => 0
+          })
+        } else { -100 }
+        let pp_raw = if this.previous_price != null { this.previous_price."bytes.decimal".or(this.previous_price.bytes).or(this.previous_price) } else { null }
+        let pp_cents = if $pp_raw != null {
+          $pp_raw.encode("hex").split("").fold(0, item -> item.tally * 16 + match item.value {
+            "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4, "5" => 5, "6" => 6, "7" => 7,
+            "8" => 8, "9" => 9, "a" => 10, "b" => 11, "c" => 12, "d" => 13, "e" => 14, "f" => 15, _ => 0
+          })
+        } else { -100 }
+
+        let cur_p = $cp_cents / 100
+        let prev_p = $pp_cents / 100
+        let cur_s = if this.current_availability_status_id != null { this.current_availability_status_id.int.or(this.current_availability_status_id).number() } else { -1 }
+        let prev_s = if this.previous_availability_status_id != null { this.previous_availability_status_id.int.or(this.previous_availability_status_id).number() } else { -1 }
+
+        meta cur_price = $cur_p.string()
+        meta prev_price = $prev_p.string()
+        meta cur_status = $cur_s.string()
+        meta prev_status = $prev_s.string()
+        meta price_changed = meta("price_changed").or(if $cur_p >= 0 && $cur_p != $prev_p { "true" } else { "false" })
+        meta availability_changed = meta("availability_changed").or(if $cur_s >= 0 && $cur_s != $prev_s { "true" } else { "false" })
         root = this
     - sql_raw:
         driver: postgres
@@ -42,9 +65,9 @@ pipeline:
             AND pa.pincode_id = $2
             AND pa.is_active = true
             AND (
-              (pa.alert_type_id = 1 AND $3 >= 0 AND pa.target_price IS NOT NULL AND $3 <= pa.target_price)
+              (pa.alert_type_id = 1 AND $6 = true AND $3 >= 0 AND pa.target_price IS NOT NULL AND $3 <= pa.target_price)
               OR
-              (pa.alert_type_id = 2 AND $4 != 3 AND $5 = 3)
+              (pa.alert_type_id = 2 AND $7 = true AND $4 != 3 AND $5 = 3)
             );
         args_mapping: |
           root = [
@@ -52,7 +75,9 @@ pipeline:
             meta("pincode_id").number(),
             meta("cur_price").number(),
             meta("cur_status").number(),
-            meta("prev_status").number()
+            meta("prev_status").number(),
+            meta("price_changed") == "true",
+            meta("availability_changed") == "true"
           ]
     - switch:
         - check: content().string().has_prefix("[") && content().length() > 2

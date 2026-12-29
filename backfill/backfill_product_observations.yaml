@@ -12,17 +12,27 @@ pipeline:
     - mapping: |
         let doc = content().parse_json()
         meta msg_key = $doc.listing_id.string() + ":" + $doc.pincode_id.string()
+        let p_cents = ($doc.price.number() * 100).round()
+        let pb0 = ($p_cents / 16777216).floor() % 256
+        let pb1 = ($p_cents / 65536).floor() % 256
+        let pb2 = ($p_cents / 256).floor() % 256
+        let pb3 = $p_cents % 256
+        let q_cents = ($doc.available_quantity.number() * 100).round()
+        let qb0 = ($q_cents / 16777216).floor() % 256
+        let qb1 = ($q_cents / 65536).floor() % 256
+        let qb2 = ($q_cents / 256).floor() % 256
+        let qb3 = $q_cents % 256
         root.event_id = $doc.event_id.string()
         root.listing_id = $doc.listing_id.number()
         root.pincode_id = $doc.pincode_id.number()
-        root.price = ($doc.price.number() * 100).round() / 100
-        root.available_quantity = ($doc.available_quantity.number() * 100).round() / 100
+        root.price = "000000000000000000000000%02x%02x%02x%02x".format($pb0, $pb1, $pb2, $pb3).decode("hex")
+        root.available_quantity = "000000000000000000000000%02x%02x%02x%02x".format($qb0, $qb1, $qb2, $qb3).decode("hex")
         root.availability_status_id = $doc.availability_status_id.number()
         root.observed_at = if $doc.observed_at.type() == "number" { $doc.observed_at.number() } else { ($doc.observed_at.ts_unix_nano() / 1000).floor() }
     - schema_registry_encode:
         url: ${SCHEMA_REGISTRY_URL}
         subject: product-observations-value
-        avro_raw_json: true
+        avro_raw_json: false
 
 output:
   switch:
