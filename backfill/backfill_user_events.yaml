@@ -1,0 +1,42 @@
+http:
+  enabled: false
+
+input:
+  parquet:
+    paths:
+      - ${HISTORY_DIR}/user_events.parquet
+    batch_count: 1000
+
+pipeline:
+  processors:
+    - mapping: |
+        let doc = content().parse_json()
+        meta msg_key = $doc.user_id.string()
+        root.event_id = $doc.event_id.string()
+        root.user_id = $doc.user_id.number()
+        root.event_type = $doc.event_type.string()
+        root.listing_id = if $doc.listing_id != null { {"long": $doc.listing_id.number()} } else { null }
+        root.search_query = if $doc.search_query != null { {"string": $doc.search_query.string()} } else { null }
+        root.quantity = if $doc.quantity != null { {"bytes": ($doc.quantity.number() * 100).round() / 100} } else { null }
+        root.event_timestamp = if $doc.event_timestamp.type() == "number" { $doc.event_timestamp.number() } else { ($doc.event_timestamp.ts_unix_nano() / 1000).floor() }
+    - schema_registry_encode:
+        url: ${SCHEMA_REGISTRY_URL}
+        subject: user-events-value
+        avro_raw_json: true
+
+output:
+  switch:
+    cases:
+      - check: "!errored()"
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: user-events
+            key: ${! meta("msg_key") }
+            max_in_flight: 16
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq

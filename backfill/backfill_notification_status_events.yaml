@@ -1,0 +1,46 @@
+http:
+  enabled: false
+
+input:
+  parquet:
+    paths:
+      - ${HISTORY_DIR}/user_notifications.parquet
+    batch_count: 1000
+
+pipeline:
+  processors:
+    - mapping: |
+        meta msg_key = this.user_id.string()
+        root.notification_event_id = this.notification_event_id.string()
+        root.notification_id = this.notification_id.string()
+        root.user_id = this.user_id.number()
+        root.alert_id = this.alert_id.number()
+        root.alert_type_id = this.alert_type_id.number()
+        root.listing_id = this.listing_id.number()
+        root.channel = this.channel.string()
+        root.event_status = this.event_status.string()
+        root.failure_reason = if this.failure_reason != null { {"string": this.failure_reason.string()} } else { null }
+        root.event_timestamp = if this.event_timestamp.type() == "number" { this.event_timestamp.number() } else { (this.event_timestamp.ts_unix_nano() / 1000).floor() }
+        root.title = null
+        root.message = null
+    - schema_registry_encode:
+        url: ${SCHEMA_REGISTRY_URL}
+        subject: notification-status-events-value
+        avro_raw_json: true
+
+output:
+  switch:
+    cases:
+      - check: "!errored()"
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: notification-status-events
+            key: ${! meta("msg_key") }
+            max_in_flight: 16
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq

@@ -1,0 +1,42 @@
+http:
+  enabled: false
+
+input:
+  parquet:
+    paths:
+      - ${HISTORY_DIR}/platform_*.parquet
+    batch_count: 1000
+
+pipeline:
+  processors:
+    - mapping: |
+        let doc = content().parse_json()
+        meta msg_key = $doc.listing_id.string() + ":" + $doc.pincode_id.string()
+        root.event_id = $doc.event_id.string()
+        root.listing_id = $doc.listing_id.number()
+        root.pincode_id = $doc.pincode_id.number()
+        root.price = ($doc.price.number() * 100).round() / 100
+        root.available_quantity = ($doc.available_quantity.number() * 100).round() / 100
+        root.availability_status_id = $doc.availability_status_id.number()
+        root.observed_at = if $doc.observed_at.type() == "number" { $doc.observed_at.number() } else { ($doc.observed_at.ts_unix_nano() / 1000).floor() }
+    - schema_registry_encode:
+        url: ${SCHEMA_REGISTRY_URL}
+        subject: product-observations-value
+        avro_raw_json: true
+
+output:
+  switch:
+    cases:
+      - check: "!errored()"
+        output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: product-observations
+            key: ${! meta("msg_key") }
+            max_in_flight: 16
+      - output:
+          kafka:
+            addresses:
+              - ${REDPANDA_BROKERS}
+            topic: normalization-sku-dlq

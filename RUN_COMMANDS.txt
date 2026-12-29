@@ -57,3 +57,23 @@ curl -s -X POST http://127.0.0.1:8011/notifications -H "Content-Type: applicatio
 
 # Query Iceberg tables in Spark
 docker exec -it grocery-spark spark-sql --conf spark.sql.catalogImplementation=in-memory -e "SHOW TABLES IN grocery.redpanda;"
+
+
+6. Backfill 90-Day History from /home/aximsoft/smartprocure
+-------------------------------------------------------------
+# Step A: Generate 90-day Parquet files in /home/aximsoft/smartprocure (if not already generated)
+cd /home/aximsoft/smartprocure
+python history/generate_all_history.py
+python suppliers/update_listing_availability.py
+python history/generate_customer_history.py
+python customers/insert_customer_orders.py
+python history/generate_user_events.py
+python history/generate_historical_activity.py
+python iceberg/generate_notification_history.py
+
+# Step B: Stream 90-day Parquet files into Iceberg-enabled Redpanda topics
+cd /home/aximsoft/SmartProcure_connect
+export HISTORY_DIR=$(/home/aximsoft/smartprocure/venv/bin/python -c "import sys; sys.path.insert(0, '/home/aximsoft/smartprocure'); from core.history_paths import get_history_folder; print(get_history_folder())")
+rpk connect run -e .env backfill/backfill_product_observations.yaml
+rpk connect run -e .env backfill/backfill_user_events.yaml
+rpk connect run -e .env backfill/backfill_notification_status_events.yaml
