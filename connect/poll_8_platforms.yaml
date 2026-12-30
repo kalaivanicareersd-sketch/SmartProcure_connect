@@ -5,73 +5,81 @@ http:
 input:
   broker:
     inputs:
-      - http_client:
-          url: http://127.0.0.1:8001/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "1"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8002/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "2"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8003/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "3"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8004/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "4"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8005/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "5"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8006/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "6"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8007/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "7"
-              root = this
-      - http_client:
-          url: http://127.0.0.1:8008/
-          verb: GET
-          timeout: 30s
-        processors:
-          - mapping: |
-              meta platform_id = "8"
-              root = this
+      - generate:
+          mapping: 'root = {"platform_id": "1", "port": "8001"}'
+          interval: 5m
+      - generate:
+          mapping: 'root = {"platform_id": "2", "port": "8002"}'
+          interval: 6m
+      - generate:
+          mapping: 'root = {"platform_id": "3", "port": "8003"}'
+          interval: 7m
+      - generate:
+          mapping: 'root = {"platform_id": "4", "port": "8004"}'
+          interval: 8m
+      - generate:
+          mapping: 'root = {"platform_id": "5", "port": "8005"}'
+          interval: 9m
+      - generate:
+          mapping: 'root = {"platform_id": "6", "port": "8006"}'
+          interval: 10m
+      - generate:
+          mapping: 'root = {"platform_id": "7", "port": "8007"}'
+          interval: 11m
+      - generate:
+          mapping: 'root = {"platform_id": "8", "port": "8008"}'
+          interval: 12m
 
 pipeline:
   processors:
+    - mapping: |
+        meta platform_id = this.platform_id
+        meta port = this.port
+        root = this
+    - sql_raw:
+        driver: postgres
+        dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
+        query: SELECT DISTINCT product_id FROM product_listings WHERE platform_id = $1 ORDER BY product_id;
+        args_mapping: 'root = [meta("platform_id").number()]'
+    - switch:
+        - check: content().string().has_prefix("[") && content().length() > 2
+          processors:
+            - unarchive:
+                format: json_array
+        - processors:
+            - mapping: 'root = deleted()'
+    - mapping: |
+        meta product_id = this.product_id.string()
+        meta cooldown_key = "smartprocure:poll_cooldown:" + meta("platform_id") + ":" + this.product_id.string()
+        root = this
+    - branch:
+        processors:
+          - cache:
+              resource: redis_store
+              operator: get
+              key: ${! meta("cooldown_key") }
+          - mapping: 'root = {"skip": true}'
+          - catch:
+              - mapping: 'root = {"skip": false}'
+        result_map: |
+          meta skip_poll = if this.skip == true { "true" } else { "false" }
+    - switch:
+        - check: meta("skip_poll") == "false"
+          processors:
+            - branch:
+                processors:
+                  - cache:
+                      resource: redis_store
+                      operator: set
+                      key: ${! meta("cooldown_key") }
+                      value: "1"
+                      ttl: 300s
+            - http:
+                url: http://127.0.0.1:${! meta("port") }/?product_id=${! meta("product_id") }
+                verb: GET
+                timeout: 30s
+        - processors:
+            - mapping: 'root = deleted()'
     - mapping: |
         let pid = meta("platform_id")
         let body = this
