@@ -1,0 +1,329 @@
+http:
+  enabled: true
+  address: ${ADMIN_HTTP_ADDRESS:127.0.0.1:4113}
+
+input:
+  kafka_franz:
+    seed_brokers:
+      - ${REDPANDA_BROKERS:localhost:19092,localhost:29092,localhost:39092}
+    topics:
+      - product-observations
+    consumer_group: ${KAFKA_CONSUMER_GROUP:smartprocure-postgres-price-sync}
+    start_offset: ${KAFKA_START_OFFSET:latest}
+    auto_replay_nacks: true
+
+pipeline:
+  processors:
+    - try:
+        - schema_registry_decode:
+            url: ${SCHEMA_REGISTRY_URL:http://localhost:18081}
+            avro:
+              raw_unions: true
+              preserve_logical_types: true
+
+        - mapping: |
+            map parse_int64 {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" && $v.trim().re_match("^-?[0-9]+$") {
+                $v.trim().int64()
+              } else {
+                throw("invalid integer type: " + $v.type())
+              }
+            }
+
+            map parse_int32 {
+              let n = this.apply("parse_int64")
+              root = if $n >= -2147483648 && $n <= 2147483647 {
+                $n
+              } else {
+                throw("int32 out of range: " + $n.string())
+              }
+            }
+
+            map parse_decimal_12_2 {
+              let v = this
+              let raw = if $v.type() == "string" {
+                $v.trim()
+              } else if $v.type() == "number" {
+                $v.string()
+              } else {
+                throw("invalid decimal(12,2) type: " + $v.type())
+              }
+              let checked = if $raw.re_match("^-?[0-9]+(\\.[0-9]{1,2})?$") {
+                $raw
+              } else {
+                throw("invalid decimal(12,2) value: " + $raw)
+              }
+              let is_neg = $checked.has_prefix("-")
+              let unsigned = $checked.trim_prefix("-")
+              let parts = $unsigned.split(".")
+              let int_stripped = $parts.index(0).re_replace_all("^0+", "")
+              let int_part = if $int_stripped == "" { "0" } else { $int_stripped }
+              let precision_ok = if $int_part.length() <= 10 {
+                true
+              } else {
+                throw("decimal(12,2) precision overflow: " + $checked)
+              }
+              let frac_raw = if $parts.length() > 1 { $parts.index(1) } else { "" }
+              let frac_part = match $frac_raw.length() {
+                0 => "00",
+                1 => $frac_raw + "0",
+                _ => $frac_raw,
+              }
+              let sign = if $is_neg && ($int_part != "0" || $frac_part != "00") { "-" } else { "" }
+              root = $sign + $int_part + "." + $frac_part
+            }
+
+            # All timestamps normalized to exact UTC epoch microseconds.
+            map parse_timestamp_micros {
+              let v = this
+              root = if $v.type() == "timestamp" {
+                $v.ts_unix_micro()
+              } else if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" {
+                $v.trim().ts_unix_micro()
+              } else {
+                throw("invalid timestamp-micros type: " + $v.type())
+              }
+            }
+
+            let obs_event_id = if this.event_id != null && this.event_id.string().trim() != "" {
+              this.event_id.string().trim()
+            } else {
+              throw("missing required observation field: event_id")
+            }
+            let listing_id = if this.listing_id != null {
+              this.listing_id.apply("parse_int64")
+            } else {
+              throw("missing required observation field: listing_id")
+            }
+            let pincode_id = if this.pincode_id != null {
+              this.pincode_id.apply("parse_int64")
+            } else {
+              throw("missing required observation field: pincode_id")
+            }
+            let new_price = if this.price != null {
+              this.price.apply("parse_decimal_12_2")
+            } else {
+              throw("missing required observation field: price")
+            }
+            # Preserve availability_status_id directly from product-observations
+            # (never reclassify low stock as NOT_SERVICEABLE).
+            let new_status = if this.availability_status_id != null {
+              this.availability_status_id.apply("parse_int32")
+            } else {
+              throw("missing required observation field: availability_status_id")
+            }
+            let observed_at_us = if this.observed_at != null {
+              this.observed_at.apply("parse_timestamp_micros")
+            } else {
+              throw("missing required observation field: observed_at")
+            }
+
+            meta obs_event_id = $obs_event_id
+            meta msg_key = $listing_id.string() + ":" + $pincode_id.string()
+            meta listing_id = $listing_id.string()
+            meta pincode_id = $pincode_id.string()
+            meta new_price = $new_price
+            meta new_status = $new_status.string()
+            meta observed_at_us = $observed_at_us.string()
+
+            root = this
+
+        - sql_raw:
+            driver: postgres
+            # TimeZone=UTC ensures consistent UTC interpretation on every pooled connection.
+            dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST:localhost}:${PGPORT:5432}/${PGDATABASE:SmartProcure}?sslmode=${PGSSLMODE:disable}&TimeZone=UTC
+            query: |
+              WITH incoming AS (
+                SELECT
+                  $1::text AS obs_event_id,
+                  $2::bigint AS listing_id,
+                  $3::bigint AS pincode_id,
+                  $4::numeric(12,2) AS new_price,
+                  $5::integer AS new_status,
+                  TIMESTAMPTZ '1970-01-01 00:00:00+00' + ($6::bigint * INTERVAL '1 microsecond') AS new_observed_at
+              ),
+              locked AS (
+                SELECT
+                  la.listing_id,
+                  la.pincode_id,
+                  la.latest_price AS prev_price,
+                  la.availability_status_id AS prev_status,
+                  la.observed_at AS prev_observed_at
+                FROM listing_availability la
+                JOIN incoming i
+                  ON la.listing_id = i.listing_id
+                 AND la.pincode_id = i.pincode_id
+                FOR UPDATE
+              ),
+              updated AS (
+                -- Always refresh observed_at for strictly newer observations;
+                -- reject stale or equal-timestamp observations to protect latest state.
+                UPDATE listing_availability la
+                SET
+                  latest_price = i.new_price,
+                  availability_status_id = i.new_status,
+                  observed_at = i.new_observed_at,
+                  updated_at = CASE
+                    WHEN l.prev_price IS DISTINCT FROM i.new_price
+                      OR l.prev_status IS DISTINCT FROM i.new_status
+                    THEN NOW()
+                    ELSE la.updated_at
+                  END
+                FROM incoming i
+                JOIN locked l
+                  ON l.listing_id = i.listing_id
+                 AND l.pincode_id = i.pincode_id
+                WHERE la.listing_id = i.listing_id
+                  AND la.pincode_id = i.pincode_id
+                  AND (
+                    l.prev_observed_at IS NULL
+                    OR i.new_observed_at > l.prev_observed_at
+                  )
+                RETURNING
+                  la.listing_id,
+                  la.pincode_id,
+                  CASE
+                    WHEN l.prev_price IS NULL AND l.prev_status IS NULL THEN 'c'
+                    ELSE 'u'
+                  END AS operation,
+                  (
+                    l.prev_price IS DISTINCT FROM i.new_price
+                    OR l.prev_status IS DISTINCT FROM i.new_status
+                  ) AS has_change,
+                  l.prev_price::text AS previous_price,
+                  la.latest_price::text AS current_price,
+                  l.prev_status AS previous_availability_status_id,
+                  la.availability_status_id AS current_availability_status_id,
+                  (EXTRACT(EPOCH FROM la.observed_at)::numeric * 1000000)::bigint AS observed_at_us,
+                  (EXTRACT(EPOCH FROM la.updated_at)::numeric * 1000000)::bigint AS updated_at_us
+              )
+              SELECT
+                CASE
+                  WHEN u.listing_id IS NOT NULL AND u.has_change THEN 'changed'
+                  WHEN u.listing_id IS NOT NULL THEN 'unchanged_refreshed'
+                  WHEN l.listing_id IS NULL THEN 'missing_row'
+                  ELSE 'stale_or_duplicate'
+                END AS sync_outcome,
+                u.listing_id,
+                u.pincode_id,
+                u.operation,
+                u.previous_price,
+                u.current_price,
+                u.previous_availability_status_id,
+                u.current_availability_status_id,
+                u.observed_at_us,
+                u.updated_at_us
+              FROM incoming i
+              LEFT JOIN locked l
+                ON l.listing_id = i.listing_id
+               AND l.pincode_id = i.pincode_id
+              LEFT JOIN updated u
+                ON u.listing_id = i.listing_id
+               AND u.pincode_id = i.pincode_id;
+            args_mapping: |
+              root = [
+                meta("obs_event_id"),
+                meta("listing_id").int64(),
+                meta("pincode_id").int64(),
+                meta("new_price"),
+                meta("new_status").int64(),
+                meta("observed_at_us").int64()
+              ]
+
+        - switch:
+            - check: '!errored() && this.type() == "array" && this.length() == 1'
+              processors:
+                - mapping: |
+                    let row = this.index(0)
+                    let outcome = $row.sync_outcome.or("").string()
+                    meta sync_outcome = $outcome
+                    root = $row
+
+                - switch:
+                    - check: '!errored() && meta("sync_outcome") == "changed"'
+                      processors:
+                        - mapping: |
+                            let listing_id = this.listing_id.int64()
+                            let pincode_id = this.pincode_id.int64()
+                            let obs_us = this.observed_at_us.int64()
+                            let upd_us = this.updated_at_us.int64()
+                            let op = this.operation.string()
+                            let event_id = (
+                              "price-change|" +
+                              meta("obs_event_id") + "|" +
+                              $listing_id.string() + ":" + $pincode_id.string()
+                            ).hash("sha256").encode("hex")
+
+                            meta event_id = $event_id
+                            meta msg_key = $listing_id.string() + ":" + $pincode_id.string()
+
+                            root = {
+                              "event_id": $event_id,
+                              "listing_id": $listing_id,
+                              "pincode_id": $pincode_id,
+                              "operation": $op,
+                              "event_timestamp": $upd_us,
+                              "previous_price": if this.previous_price != null { this.previous_price.string() } else { null },
+                              "current_price": if this.current_price != null { this.current_price.string() } else { null },
+                              "previous_availability_status_id": if this.previous_availability_status_id != null { this.previous_availability_status_id.int64() } else { null },
+                              "current_availability_status_id": if this.current_availability_status_id != null { this.current_availability_status_id.int64() } else { null },
+                              "observed_at": $obs_us,
+                              "updated_at": $upd_us
+                            }
+
+                        - schema_registry_encode:
+                            url: ${SCHEMA_REGISTRY_URL:http://localhost:18081}
+                            subject: product-price-cdc-value
+                            avro:
+                              raw_json: true
+                              input_encoding: native
+
+                    - check: '!errored() && meta("sync_outcome") == "unchanged_refreshed"'
+                      processors:
+                        - mapping: 'root = deleted()'
+
+                    - check: '!errored() && meta("sync_outcome") == "stale_or_duplicate"'
+                      processors:
+                        - log:
+                            level: WARN
+                            message: 'Rejected stale or duplicate observation listing_id=${! meta("listing_id") } pincode_id=${! meta("pincode_id") } observed_at_us=${! meta("observed_at_us") } obs_event_id=${! meta("obs_event_id") }'
+                        - mapping: 'root = deleted()'
+
+                    - check: '!errored() && meta("sync_outcome") == "missing_row"'
+                      processors:
+                        - log:
+                            level: WARN
+                            message: 'Skipped observation for missing listing_availability row listing_id=${! meta("listing_id") } pincode_id=${! meta("pincode_id") } obs_event_id=${! meta("obs_event_id") }'
+                        - mapping: 'root = deleted()'
+
+                    - check: '!errored()'
+                      processors:
+                        - mapping: 'root = throw("unexpected sync_outcome: " + meta("sync_outcome").or(""))'
+
+            - check: '!errored()'
+              processors:
+                - mapping: 'root = throw("expected exactly 1 row from price sync SQL query")'
+
+output:
+  switch:
+    cases:
+      - check: "!errored()"
+        output:
+          kafka_franz:
+            seed_brokers:
+              - ${REDPANDA_BROKERS:localhost:19092,localhost:29092,localhost:39092}
+            topic: product-price-cdc
+            key: ${! meta("msg_key") }
+            acks: all
+            idempotent_write: true
+      - output:
+          reject: '${! error().or("postgres price sync failed") }'
+          processors:
+            - log:
+                level: ERROR
+                message: 'Postgres price sync failed obs_event_id=${! meta("obs_event_id").or("") } listing_id=${! meta("listing_id").or("") } pincode_id=${! meta("pincode_id").or("") } error=${! error().or("unknown") }'

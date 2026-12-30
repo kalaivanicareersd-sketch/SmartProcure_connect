@@ -1,16 +1,16 @@
 SmartProcure Connect — Manual Run Commands
 =========================================
 
-1. Start Docker Services (Redis + Redpanda Cluster + Console)
--------------------------------------------------------------
+1. Start Docker Infrastructure (Redis + Redpanda Cluster + Console)
+-------------------------------------------------------------------
 cd /home/aximsoft/SmartProcure_connect
 docker start smartprocure-redis
-docker compose up -d
+docker compose up -d redpanda-0 redpanda-1 redpanda-2 console redpanda-init
 docker exec redpanda-0 rpk cluster health
 
 
-2. One-Time Setup: Create Topics & Register Avro Schemas
---------------------------------------------------------
+2. One-Time Setup: Create Topics & Register Avro Schemas (REQUIRED BEFORE STEP 4)
+---------------------------------------------------------------------------------
 cd /home/aximsoft/SmartProcure_connect
 ./setup_redpanda.sh
 
@@ -30,13 +30,23 @@ rpk connect run -e .env -r resources/redis.yaml servers/platform_7_flipkart_minu
 rpk connect run -e .env -r resources/redis.yaml servers/platform_8_dmart_ready.yaml
 
 
-4. Start the Redpanda Connect Pipelines
----------------------------------------
+4. Start Consumer Pipelines FIRST, Then Polling & Ingestion
+-----------------------------------------------------------
 cd /home/aximsoft/SmartProcure_connect
+
+# Step 4A: Start the 3 containerized consumer pipelines (ports 4113, 4115, 4116 on 127.0.0.1).
+# Set separate PRICE_SYNC_*, ALERT_EVAL_*, and NOTIF_DELIVERY_* credentials in .env first.
+# Requires Step 2 (topics & schemas) to have completed.
+# Do NOT run duplicate host instances of these three pipelines at the same time.
+docker compose up -d price-sync alert-evaluator notification-delivery
+
+# Step 4B: Wait until all three consumer pipelines report ready before polling.
+curl -sf http://127.0.0.1:4113/ready && echo " price-sync ready"
+curl -sf http://127.0.0.1:4115/ready && echo " alert-evaluator ready"
+curl -sf http://127.0.0.1:4116/ready && echo " notification-delivery ready"
+
+# Step 4C: Start host-run polling & ingestion pipelines ONLY after Step 4B succeeds (unchanged).
 rpk connect run -e .env -r resources/redis.yaml connect/poll_8_platforms.yaml
-rpk connect run -e .env -r resources/redis.yaml connect/stream_redis_postgres_sync.yaml
-rpk connect run -e .env connect/alert_evaluator.yaml
-rpk connect run -e .env connect/notification_delivery.yaml
 rpk connect run -e .env connect/ingest_user_events.yaml
 
 
@@ -45,7 +55,13 @@ rpk connect run -e .env connect/ingest_user_events.yaml
 # Test Blinkit server for pincode_id=1 & product_id=1
 curl -s "http://127.0.0.1:8001/?pincode_id=1&product_id=1"
 
-# Check Redis cached keys & memory
+# Check containerized Connect pipeline status & readiness endpoints
+docker compose ps price-sync alert-evaluator notification-delivery
+curl -sf http://127.0.0.1:4113/ready && echo " price-sync ready"
+curl -sf http://127.0.0.1:4115/ready && echo " alert-evaluator ready"
+curl -sf http://127.0.0.1:4116/ready && echo " notification-delivery ready"
+
+# Check Redis cached keys & memory (used by preserved platform simulators)
 docker exec smartprocure-redis redis-cli keys "smartprocure:*"
 docker exec smartprocure-redis redis-cli info memory | grep used_memory_human
 

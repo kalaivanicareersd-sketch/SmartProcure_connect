@@ -3,124 +3,339 @@ http:
   address: 127.0.0.1:4115
 
 input:
-  kafka:
-    addresses:
-      - ${REDPANDA_BROKERS}
+  kafka_franz:
+    seed_brokers:
+      - ${REDPANDA_BROKERS:localhost:19092,localhost:29092,localhost:39092}
     topics:
       - product-price-cdc
-    consumer_group: smartprocure-alert-evaluator
+    consumer_group: ${KAFKA_CONSUMER_GROUP:smartprocure-alert-evaluator}
+    start_offset: ${KAFKA_START_OFFSET:latest}
+    auto_replay_nacks: true
 
 pipeline:
   processors:
-    - schema_registry_decode:
-        url: ${SCHEMA_REGISTRY_URL}
-    - mapping: |
-        meta listing_id = this.listing_id.string()
-        meta pincode_id = this.pincode_id.string()
+    - try:
+        - schema_registry_decode:
+            url: ${SCHEMA_REGISTRY_URL:http://localhost:18081}
+            avro:
+              raw_unions: true
+              preserve_logical_types: true
 
-        let cp_raw = if this.current_price != null { this.current_price."bytes.decimal".or(this.current_price.bytes).or(this.current_price) } else { null }
-        let cp_cents = if $cp_raw != null {
-          $cp_raw.encode("hex").split("").fold(0, item -> item.tally * 16 + match item.value {
-            "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4, "5" => 5, "6" => 6, "7" => 7,
-            "8" => 8, "9" => 9, "a" => 10, "b" => 11, "c" => 12, "d" => 13, "e" => 14, "f" => 15, _ => 0
-          })
-        } else { -100 }
-        let pp_raw = if this.previous_price != null { this.previous_price."bytes.decimal".or(this.previous_price.bytes).or(this.previous_price) } else { null }
-        let pp_cents = if $pp_raw != null {
-          $pp_raw.encode("hex").split("").fold(0, item -> item.tally * 16 + match item.value {
-            "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4, "5" => 5, "6" => 6, "7" => 7,
-            "8" => 8, "9" => 9, "a" => 10, "b" => 11, "c" => 12, "d" => 13, "e" => 14, "f" => 15, _ => 0
-          })
-        } else { -100 }
+        - mapping: |
+            map parse_int64 {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" && $v.trim().re_match("^-?[0-9]+$") {
+                $v.trim().int64()
+              } else {
+                throw("invalid integer type: " + $v.type())
+              }
+            }
 
-        let cur_p = $cp_cents / 100
-        let prev_p = $pp_cents / 100
-        let cur_s = if this.current_availability_status_id != null { this.current_availability_status_id.int.or(this.current_availability_status_id).number() } else { -1 }
-        let prev_s = if this.previous_availability_status_id != null { this.previous_availability_status_id.int.or(this.previous_availability_status_id).number() } else { -1 }
+            map parse_int32 {
+              let n = this.apply("parse_int64")
+              root = if $n >= -2147483648 && $n <= 2147483647 {
+                $n
+              } else {
+                throw("int32 out of range: " + $n.string())
+              }
+            }
 
-        meta cur_price = $cur_p.string()
-        meta prev_price = $prev_p.string()
-        meta cur_status = $cur_s.string()
-        meta prev_status = $prev_s.string()
-        meta price_changed = meta("price_changed").or(if $cur_p >= 0 && $cur_p != $prev_p { "true" } else { "false" })
-        meta availability_changed = meta("availability_changed").or(if $cur_s >= 0 && $cur_s != $prev_s { "true" } else { "false" })
-        root = this
-    - sql_raw:
-        driver: postgres
-        dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
-        query: |
-          SELECT
-            pa.alert_id,
-            pa.user_id,
-            pa.listing_id,
-            pa.alert_type_id,
-            pa.target_price,
-            p.product_name,
-            pf.platform_name
-          FROM product_alerts pa
-          JOIN product_listings pl ON pa.listing_id = pl.listing_id
-          JOIN products p ON pl.product_id = p.product_id
-          JOIN platforms pf ON pl.platform_id = pf.platform_id
-          WHERE pa.listing_id = $1
-            AND pa.pincode_id = $2
-            AND pa.is_active = true
-            AND (
-              (pa.alert_type_id = 1 AND $6 = true AND $3 >= 0 AND pa.target_price IS NOT NULL AND $3 <= pa.target_price)
-              OR
-              (pa.alert_type_id = 2 AND $7 = true AND $4 != 3 AND $5 = 3)
-            );
-        args_mapping: |
-          root = [
-            meta("listing_id").number(),
-            meta("pincode_id").number(),
-            meta("cur_price").number(),
-            meta("cur_status").number(),
-            meta("prev_status").number(),
-            meta("price_changed") == "true",
-            meta("availability_changed") == "true"
-          ]
-    - switch:
-        - check: content().string().has_prefix("[") && content().length() > 2
-          processors:
-            - unarchive:
-                format: json_array
-            - mapping: |
-                let ts_us = (now().ts_unix_nano() / 1000).floor()
-                let is_drop = this.alert_type_id.number() == 1
-                meta msg_key = this.user_id.string()
-                root.event_id = uuid_v4()
-                root.notification_id = uuid_v4()
-                root.user_id = this.user_id.number()
-                root.alert_id = this.alert_id.number()
-                root.alert_type_id = this.alert_type_id.number()
-                root.listing_id = this.listing_id.number()
-                root.channel = "IN_APP"
-                root.title = if $is_drop { "Price Drop Alert: " + this.product_name } else { "Back in Stock: " + this.product_name }
-                root.message = if $is_drop {
-                  this.product_name + " on " + this.platform_name + " is now ₹" + meta("cur_price").string() + " (target ₹" + this.target_price.string() + ")"
-                } else {
-                  this.product_name + " on " + this.platform_name + " is back in stock!"
-                }
-                root.event_timestamp = $ts_us
-            - schema_registry_encode:
-                url: ${SCHEMA_REGISTRY_URL}
-                subject: user-notification-events-value
-                avro_raw_json: true
-        - processors:
-            - mapping: 'root = deleted()'
+            map parse_decimal_12_2 {
+              let v = this
+              let raw = if $v.type() == "string" {
+                $v.trim()
+              } else if $v.type() == "number" {
+                $v.string()
+              } else {
+                throw("invalid decimal(12,2) type: " + $v.type())
+              }
+              let checked = if $raw.re_match("^-?[0-9]+(\\.[0-9]{1,2})?$") {
+                $raw
+              } else {
+                throw("invalid decimal(12,2) value: " + $raw)
+              }
+              let is_neg = $checked.has_prefix("-")
+              let unsigned = $checked.trim_prefix("-")
+              let parts = $unsigned.split(".")
+              let int_stripped = $parts.index(0).re_replace_all("^0+", "")
+              let int_part = if $int_stripped == "" { "0" } else { $int_stripped }
+              let precision_ok = if $int_part.length() <= 10 {
+                true
+              } else {
+                throw("decimal(12,2) precision overflow: " + $checked)
+              }
+              let frac_raw = if $parts.length() > 1 { $parts.index(1) } else { "" }
+              let frac_part = match $frac_raw.length() {
+                0 => "00",
+                1 => $frac_raw + "0",
+                _ => $frac_raw,
+              }
+              let sign = if $is_neg && ($int_part != "0" || $frac_part != "00") { "-" } else { "" }
+              root = $sign + $int_part + "." + $frac_part
+            }
+
+            map parse_timestamp_micros {
+              let v = this
+              root = if $v.type() == "timestamp" {
+                $v.ts_unix_micro()
+              } else if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" {
+                $v.trim().ts_unix_micro()
+              } else {
+                throw("invalid timestamp-micros type: " + $v.type())
+              }
+            }
+
+            let op = this.operation.or("").string().lowercase()
+            let op_ok = match $op {
+              "c" => true,
+              "create" => true,
+              "r" => true,
+              "read" => true,
+              "u" => true,
+              "update" => true,
+              "d" => true,
+              "delete" => true,
+              _ => throw("invalid price change operation: " + $op),
+            }
+            let is_update = $op == "u" || $op == "update"
+
+            let cdc_event_id = if this.event_id != null && this.event_id.string().trim() != "" {
+              this.event_id.string().trim()
+            } else {
+              throw("missing required price change field: event_id")
+            }
+            let listing_id = if this.listing_id != null {
+              this.listing_id.apply("parse_int64")
+            } else {
+              throw("missing required price change field: listing_id")
+            }
+            let pincode_id = if this.pincode_id != null {
+              this.pincode_id.apply("parse_int64")
+            } else {
+              throw("missing required price change field: pincode_id")
+            }
+            let cdc_event_ts = if this.event_timestamp != null {
+              this.event_timestamp.apply("parse_timestamp_micros")
+            } else {
+              throw("missing required price change field: event_timestamp")
+            }
+
+            let prev_price = if this.previous_price != null {
+              this.previous_price.apply("parse_decimal_12_2")
+            } else {
+              null
+            }
+            let cur_price = if this.current_price != null {
+              this.current_price.apply("parse_decimal_12_2")
+            } else {
+              null
+            }
+            let prev_status = if this.previous_availability_status_id != null {
+              this.previous_availability_status_id.apply("parse_int32")
+            } else {
+              null
+            }
+            let cur_status = if this.current_availability_status_id != null {
+              this.current_availability_status_id.apply("parse_int32")
+            } else {
+              null
+            }
+
+            meta is_update = if $is_update { "true" } else { "false" }
+            meta cdc_event_id = $cdc_event_id
+            meta cdc_event_timestamp = $cdc_event_ts.string()
+            meta listing_id = $listing_id.string()
+            meta pincode_id = $pincode_id.string()
+            meta prev_price = if $prev_price != null { $prev_price } else { "" }
+            meta cur_price = if $cur_price != null { $cur_price } else { "" }
+            meta prev_status = if $prev_status != null { $prev_status.string() } else { "" }
+            meta cur_status = if $cur_status != null { $cur_status.string() } else { "" }
+
+            root = this
+
+        - switch:
+            - check: '!errored() && meta("is_update") == "true"'
+              processors:
+                - sql_raw:
+                    driver: postgres
+                    dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST:localhost}:${PGPORT:5432}/${PGDATABASE:SmartProcure}?sslmode=${PGSSLMODE:disable}
+                    query: |
+                      SELECT
+                        pa.alert_id,
+                        pa.user_id,
+                        pa.listing_id,
+                        pa.alert_type_id,
+                        pa.target_price::text AS target_price,
+                        p.product_name,
+                        pf.platform_name,
+                        nextval('public.user_notifications_notification_id_seq')::text AS notification_id
+                      FROM product_alerts pa
+                      JOIN product_listings pl ON pa.listing_id = pl.listing_id
+                      JOIN products p ON pl.product_id = p.product_id
+                      JOIN platforms pf ON pl.platform_id = pf.platform_id
+                      WHERE pa.listing_id = $1::bigint
+                        AND pa.pincode_id = $2::bigint
+                        AND pa.is_active = true
+                        AND (
+                          (
+                            pa.alert_type_id = 1
+                            AND pa.target_price IS NOT NULL
+                            AND $3::numeric(12,2) IS NOT NULL
+                            AND $4::numeric(12,2) IS NOT NULL
+                            AND $3::numeric(12,2) > pa.target_price
+                            AND $4::numeric(12,2) <= pa.target_price
+                          )
+                          OR
+                          (
+                            pa.alert_type_id = 2
+                            AND $5::integer = 3
+                            AND $6::integer = 1
+                          )
+                        )
+                      ORDER BY pa.alert_id;
+                    args_mapping: |
+                      root = [
+                        meta("listing_id").int64(),
+                        meta("pincode_id").int64(),
+                        if meta("prev_price") != "" { meta("prev_price") } else { null },
+                        if meta("cur_price") != "" { meta("cur_price") } else { null },
+                        if meta("prev_status") != "" { meta("prev_status").int64() } else { null },
+                        if meta("cur_status") != "" { meta("cur_status").int64() } else { null }
+                      ]
+
+                - switch:
+                    - check: '!errored() && this.type() == "array" && this.length() > 0'
+                      processors:
+                        - unarchive:
+                            format: json_array
+
+                        - mapping: |
+                            let alert_id = if this.alert_id != null {
+                              this.alert_id.int64()
+                            } else {
+                              throw("missing alert_id from query result")
+                            }
+                            let user_id = if this.user_id != null {
+                              this.user_id.int64()
+                            } else {
+                              throw("missing user_id from query result")
+                            }
+                            let listing_id = if this.listing_id != null {
+                              this.listing_id.int64()
+                            } else {
+                              throw("missing listing_id from query result")
+                            }
+                            let alert_type_id = if this.alert_type_id != null {
+                              this.alert_type_id.int64()
+                            } else {
+                              throw("missing alert_type_id from query result")
+                            }
+                            let is_drop = match $alert_type_id {
+                              1 => true,
+                              2 => false,
+                              _ => throw("unsupported alert_type_id: " + $alert_type_id.string()),
+                            }
+                            let notification_id = if this.notification_id != null && this.notification_id.string().re_match("^[0-9]+$") {
+                              this.notification_id.string()
+                            } else {
+                              throw("invalid reserved notification_id from sequence")
+                            }
+                            let product_name = if this.product_name != null && this.product_name.string().trim() != "" {
+                              this.product_name.string()
+                            } else {
+                              throw("missing product_name from query result")
+                            }
+                            let platform_name = if this.platform_name != null && this.platform_name.string().trim() != "" {
+                              this.platform_name.string()
+                            } else {
+                              throw("missing platform_name from query result")
+                            }
+                            let target_price_str = if $is_drop {
+                              if this.target_price != null && this.target_price.string().trim() != "" {
+                                this.target_price.string().trim()
+                              } else {
+                                throw("missing target_price for PRICE_DROP alert")
+                              }
+                            } else {
+                              ""
+                            }
+                            let cur_price_str = if $is_drop {
+                              if meta("cur_price") != "" {
+                                meta("cur_price")
+                              } else {
+                                throw("missing current_price for PRICE_DROP alert")
+                              }
+                            } else {
+                              ""
+                            }
+
+                            let event_id = ("alert|" + meta("cdc_event_id") + "|" + $alert_id.string()).hash("sha256").encode("hex")
+                            let event_timestamp = meta("cdc_event_timestamp").int64()
+
+                            meta event_id = $event_id
+                            meta notification_id = $notification_id
+                            meta alert_id = $alert_id.string()
+                            meta msg_key = $user_id.string()
+
+                            root = {
+                              "event_id": $event_id,
+                              "notification_id": $notification_id,
+                              "user_id": $user_id,
+                              "alert_id": $alert_id,
+                              "alert_type_id": $alert_type_id,
+                              "listing_id": $listing_id,
+                              "channel": "IN_APP",
+                              "title": if $is_drop {
+                                "Price Drop Alert: " + $product_name
+                              } else {
+                                "Back in Stock: " + $product_name
+                              },
+                              "message": if $is_drop {
+                                $product_name + " on " + $platform_name + " dropped to ₹" + $cur_price_str + " (target ₹" + $target_price_str + ")."
+                              } else {
+                                $product_name + " on " + $platform_name + " is back in stock."
+                              },
+                              "event_timestamp": $event_timestamp
+                            }
+
+                        - schema_registry_encode:
+                            url: ${SCHEMA_REGISTRY_URL:http://localhost:18081}
+                            subject: user-notification-events-value
+                            avro:
+                              raw_json: true
+                              input_encoding: native
+
+                    - check: '!errored() && this.type() == "array" && this.length() == 0'
+                      processors:
+                        - mapping: 'root = deleted()'
+
+                    - check: '!errored()'
+                      processors:
+                        - mapping: 'root = throw("unexpected sql_raw result type: " + this.type())'
+
+            - check: '!errored() && meta("is_update") == "false"'
+              processors:
+                - mapping: 'root = deleted()'
 
 output:
   switch:
     cases:
       - check: "!errored()"
         output:
-          kafka:
-            addresses:
-              - ${REDPANDA_BROKERS}
+          kafka_franz:
+            seed_brokers:
+              - ${REDPANDA_BROKERS:localhost:19092,localhost:29092,localhost:39092}
             topic: user-notification-events
             key: ${! meta("msg_key") }
+            acks: all
+            idempotent_write: true
       - output:
-          kafka:
-            addresses:
-              - ${REDPANDA_BROKERS}
-            topic: user-notification-events-dlq
+          reject: '${! error().or("alert evaluation failed") }'
+          processors:
+            - log:
+                level: ERROR
+                message: 'Alert evaluation failed cdc_event_id=${! meta("cdc_event_id").or("") } alert_id=${! meta("alert_id").or("") } error=${! error().or("unknown") }'

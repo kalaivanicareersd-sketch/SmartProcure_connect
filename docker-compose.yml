@@ -21,24 +21,24 @@ services:
       - --node-id
       - "0"
       - --kafka-addr
-      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - internal://0.0.0.0:9092,external://0.0.0.0:${REDPANDA_0_KAFKA_EXTERNAL_PORT:-19092}
       - --advertise-kafka-addr
-      - internal://redpanda-0:9092,external://localhost:19092
+      - internal://redpanda-0:9092,external://localhost:${REDPANDA_0_KAFKA_EXTERNAL_PORT:-19092}
       - --pandaproxy-addr
       - internal://0.0.0.0:8082,external://0.0.0.0:18082
       - --advertise-pandaproxy-addr
       - internal://redpanda-0:8082,external://localhost:18082
       - --schema-registry-addr
-      - internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - internal://0.0.0.0:8081,external://0.0.0.0:${REDPANDA_0_SCHEMA_REGISTRY_EXTERNAL_PORT:-18081}
       - --rpc-addr
       - redpanda-0:33145
       - --advertise-rpc-addr
       - redpanda-0:33145
     ports:
-      - "19092:19092"
-      - "18081:18081"
+      - "${REDPANDA_0_KAFKA_EXTERNAL_PORT:-19092}:${REDPANDA_0_KAFKA_EXTERNAL_PORT:-19092}"
+      - "${REDPANDA_0_SCHEMA_REGISTRY_EXTERNAL_PORT:-18081}:${REDPANDA_0_SCHEMA_REGISTRY_EXTERNAL_PORT:-18081}"
       - "18082:18082"
-      - "19644:9644"
+      - "${REDPANDA_0_ADMIN_EXTERNAL_PORT:-19644}:9644"
     volumes:
       - redpanda-0-data:/var/lib/redpanda/data
     networks:
@@ -71,9 +71,9 @@ services:
       - --node-id
       - "1"
       - --kafka-addr
-      - internal://0.0.0.0:9092,external://0.0.0.0:29092
+      - internal://0.0.0.0:9092,external://0.0.0.0:${REDPANDA_1_KAFKA_EXTERNAL_PORT:-29092}
       - --advertise-kafka-addr
-      - internal://redpanda-1:9092,external://localhost:29092
+      - internal://redpanda-1:9092,external://localhost:${REDPANDA_1_KAFKA_EXTERNAL_PORT:-29092}
       - --pandaproxy-addr
       - internal://0.0.0.0:8082,external://0.0.0.0:28082
       - --advertise-pandaproxy-addr
@@ -87,7 +87,7 @@ services:
       - --seeds
       - redpanda-0:33145
     ports:
-      - "29092:29092"
+      - "${REDPANDA_1_KAFKA_EXTERNAL_PORT:-29092}:${REDPANDA_1_KAFKA_EXTERNAL_PORT:-29092}"
       - "28081:28081"
       - "28082:28082"
       - "29644:9644"
@@ -119,9 +119,9 @@ services:
       - --node-id
       - "2"
       - --kafka-addr
-      - internal://0.0.0.0:9092,external://0.0.0.0:39092
+      - internal://0.0.0.0:9092,external://0.0.0.0:${REDPANDA_2_KAFKA_EXTERNAL_PORT:-39092}
       - --advertise-kafka-addr
-      - internal://redpanda-2:9092,external://localhost:39092
+      - internal://redpanda-2:9092,external://localhost:${REDPANDA_2_KAFKA_EXTERNAL_PORT:-39092}
       - --pandaproxy-addr
       - internal://0.0.0.0:8082,external://0.0.0.0:38082
       - --advertise-pandaproxy-addr
@@ -135,7 +135,7 @@ services:
       - --seeds
       - redpanda-0:33145
     ports:
-      - "39092:39092"
+      - "${REDPANDA_2_KAFKA_EXTERNAL_PORT:-39092}:${REDPANDA_2_KAFKA_EXTERNAL_PORT:-39092}"
       - "38081:38081"
       - "38082:38082"
       - "39644:9644"
@@ -169,6 +169,123 @@ services:
     command:
       - run
       - /configs/${CONNECT_CONFIG:-connect.yaml}
+
+  # ==========================
+  # Price Sync Pipeline (PostgreSQL, no Redis/Debezium)
+  # ==========================
+  price-sync:
+    image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:latest}
+    container_name: smartprocure-price-sync
+    depends_on:
+      redpanda-0:
+        condition: service_healthy
+      redpanda-1:
+        condition: service_started
+      redpanda-2:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      REDPANDA_BROKERS: ${INTERNAL_REDPANDA_BROKERS:-redpanda-0:9092,redpanda-1:9092,redpanda-2:9092}
+      SCHEMA_REGISTRY_URL: ${INTERNAL_SCHEMA_REGISTRY_URL:-http://redpanda-0:8081}
+      KAFKA_CONSUMER_GROUP: ${PRICE_SYNC_CONSUMER_GROUP:-smartprocure-postgres-price-sync}
+      KAFKA_START_OFFSET: ${PRICE_SYNC_START_OFFSET:-${KAFKA_START_OFFSET:-latest}}
+      ADMIN_HTTP_ADDRESS: 0.0.0.0:4113
+      PGHOST: ${PRICE_SYNC_PGHOST:-${DOCKER_PGHOST:-host.docker.internal}}
+      PGPORT: ${PRICE_SYNC_PGPORT:-${PGPORT:-5432}}
+      PGDATABASE: ${PRICE_SYNC_PGDATABASE:-${PGDATABASE:-SmartProcure}}
+      PGUSER: ${PRICE_SYNC_PGUSER:-}
+      PGPASSWORD: ${PRICE_SYNC_PGPASSWORD:-}
+      PGSSLMODE: ${PRICE_SYNC_PGSSLMODE:-${PGSSLMODE:-disable}}
+    ports:
+      - "127.0.0.1:4113:4113"
+    volumes:
+      - ./connect/stream_postgres_price_sync.yaml:/configs/stream_postgres_price_sync.yaml:ro
+    networks:
+      - default
+      - grocery-lakehouse
+    command:
+      - run
+      - /configs/stream_postgres_price_sync.yaml
+    restart: unless-stopped
+
+  # ==========================
+  # Alert Evaluator Pipeline
+  # ==========================
+  alert-evaluator:
+    image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:latest}
+    container_name: smartprocure-alert-evaluator
+    depends_on:
+      redpanda-0:
+        condition: service_healthy
+      redpanda-1:
+        condition: service_started
+      redpanda-2:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      REDPANDA_BROKERS: ${INTERNAL_REDPANDA_BROKERS:-redpanda-0:9092,redpanda-1:9092,redpanda-2:9092}
+      SCHEMA_REGISTRY_URL: ${INTERNAL_SCHEMA_REGISTRY_URL:-http://redpanda-0:8081}
+      KAFKA_CONSUMER_GROUP: ${ALERT_EVAL_CONSUMER_GROUP:-smartprocure-alert-evaluator}
+      KAFKA_START_OFFSET: ${ALERT_EVAL_START_OFFSET:-${KAFKA_START_OFFSET:-latest}}
+      ADMIN_HTTP_ADDRESS: 0.0.0.0:4115
+      PGHOST: ${ALERT_EVAL_PGHOST:-${DOCKER_PGHOST:-host.docker.internal}}
+      PGPORT: ${ALERT_EVAL_PGPORT:-${PGPORT:-5432}}
+      PGDATABASE: ${ALERT_EVAL_PGDATABASE:-${PGDATABASE:-SmartProcure}}
+      PGUSER: ${ALERT_EVAL_PGUSER:-}
+      PGPASSWORD: ${ALERT_EVAL_PGPASSWORD:-}
+      PGSSLMODE: ${ALERT_EVAL_PGSSLMODE:-${PGSSLMODE:-disable}}
+    ports:
+      - "127.0.0.1:4115:4115"
+    volumes:
+      - ./connect/alert_evaluator.yaml:/configs/alert_evaluator.yaml:ro
+    networks:
+      - default
+      - grocery-lakehouse
+    command:
+      - run
+      - /configs/alert_evaluator.yaml
+    restart: unless-stopped
+
+  # ==========================
+  # Notification Delivery Pipeline
+  # ==========================
+  notification-delivery:
+    image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:latest}
+    container_name: smartprocure-notification-delivery
+    depends_on:
+      redpanda-0:
+        condition: service_healthy
+      redpanda-1:
+        condition: service_started
+      redpanda-2:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      REDPANDA_BROKERS: ${INTERNAL_REDPANDA_BROKERS:-redpanda-0:9092,redpanda-1:9092,redpanda-2:9092}
+      SCHEMA_REGISTRY_URL: ${INTERNAL_SCHEMA_REGISTRY_URL:-http://redpanda-0:8081}
+      KAFKA_CONSUMER_GROUP: ${NOTIF_DELIVERY_CONSUMER_GROUP:-smartprocure-notification-delivery}
+      KAFKA_START_OFFSET: ${NOTIF_DELIVERY_START_OFFSET:-${KAFKA_START_OFFSET:-latest}}
+      ADMIN_HTTP_ADDRESS: 0.0.0.0:4116
+      PGHOST: ${NOTIF_DELIVERY_PGHOST:-${DOCKER_PGHOST:-host.docker.internal}}
+      PGPORT: ${NOTIF_DELIVERY_PGPORT:-${PGPORT:-5432}}
+      PGDATABASE: ${NOTIF_DELIVERY_PGDATABASE:-${PGDATABASE:-SmartProcure}}
+      PGUSER: ${NOTIF_DELIVERY_PGUSER:-}
+      PGPASSWORD: ${NOTIF_DELIVERY_PGPASSWORD:-}
+      PGSSLMODE: ${NOTIF_DELIVERY_PGSSLMODE:-${PGSSLMODE:-disable}}
+    ports:
+      - "127.0.0.1:4116:4116"
+    volumes:
+      - ./connect/notification_delivery.yaml:/configs/notification_delivery.yaml:ro
+    networks:
+      - default
+      - grocery-lakehouse
+    command:
+      - run
+      - /configs/notification_delivery.yaml
+    restart: unless-stopped
 
   # ==========================
   # Redpanda Console
@@ -222,6 +339,14 @@ services:
       - redpanda-2
     networks:
       - default
+    environment:
+      CLOUD_STORAGE_API_ENDPOINT: ${MINIO_ENDPOINT:-grocery-minio}
+      CLOUD_STORAGE_API_ENDPOINT_PORT: ${MINIO_PORT:-9000}
+      CLOUD_STORAGE_BUCKET: ${MINIO_BUCKET:-grocery-warehouse}
+      CLOUD_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
+      CLOUD_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+      CLOUD_STORAGE_REGION: ${AWS_REGION:-us-east-1}
+      ICEBERG_REST_CATALOG_ENDPOINT: ${ICEBERG_REST_CATALOG_ENDPOINT:-http://grocery-iceberg-rest:8181}
     entrypoint: /bin/sh
     command:
       - -c
@@ -231,15 +356,15 @@ services:
         done
         rpk cluster config set -X admin.hosts=redpanda-0:9644 \
           cloud_storage_backend=minio \
-          cloud_storage_api_endpoint=grocery-minio \
-          cloud_storage_api_endpoint_port=9000 \
-          cloud_storage_bucket=grocery-warehouse \
-          cloud_storage_access_key=grocery_admin \
-          cloud_storage_secret_key=Grocery1 \
-          cloud_storage_region=us-east-1 \
+          cloud_storage_api_endpoint="$$CLOUD_STORAGE_API_ENDPOINT" \
+          cloud_storage_api_endpoint_port="$$CLOUD_STORAGE_API_ENDPOINT_PORT" \
+          cloud_storage_bucket="$$CLOUD_STORAGE_BUCKET" \
+          cloud_storage_access_key="$$CLOUD_STORAGE_ACCESS_KEY" \
+          cloud_storage_secret_key="$$CLOUD_STORAGE_SECRET_KEY" \
+          cloud_storage_region="$$CLOUD_STORAGE_REGION" \
           cloud_storage_disable_tls=true \
           cloud_storage_url_style=path \
-          iceberg_rest_catalog_endpoint=http://grocery-iceberg-rest:8181
+          iceberg_rest_catalog_endpoint="$$ICEBERG_REST_CATALOG_ENDPOINT"
         rpk cluster config set -X admin.hosts=redpanda-0:9644 \
           cloud_storage_enabled=true \
           iceberg_catalog_type=rest \

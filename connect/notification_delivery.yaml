@@ -3,76 +3,327 @@ http:
   address: 127.0.0.1:4116
 
 input:
-  kafka:
-    addresses:
-      - ${REDPANDA_BROKERS}
+  kafka_franz:
+    seed_brokers:
+      - ${REDPANDA_BROKERS:localhost:19092,localhost:29092,localhost:39092}
     topics:
       - user-notification-events
-    consumer_group: smartprocure-notification-delivery
+    consumer_group: ${KAFKA_CONSUMER_GROUP:smartprocure-notification-delivery}
+    start_offset: ${KAFKA_START_OFFSET:latest}
+    auto_replay_nacks: true
 
 pipeline:
   processors:
-    - schema_registry_decode:
-        url: ${SCHEMA_REGISTRY_URL}
-    - mapping: |
-        meta orig_notification_id = this.notification_id.string()
-        meta user_id = this.user_id.string()
-        meta alert_id = this.alert_id.string()
-        meta alert_type_id = this.alert_type_id.string()
-        meta listing_id = this.listing_id.string()
-        meta channel = this.channel.string()
-        meta title = this.title.string()
-        meta message = this.message.string()
-        root = this
-    - sql_raw:
-        driver: postgres
-        dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable
-        query: |
-          INSERT INTO user_notifications (user_id, alert_id, listing_id, alert_type_id, title, message, channel, is_read, created_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, false, NOW())
-          RETURNING notification_id;
-        args_mapping: |
-          root = [
-            meta("user_id").number(),
-            meta("alert_id").number(),
-            meta("listing_id").number(),
-            meta("alert_type_id").number(),
-            meta("title"),
-            meta("message"),
-            meta("channel")
-          ]
-    - mapping: |
-        let db_id = if this.type() == "array" && this.length() > 0 { this.index(0).notification_id.string() } else { meta("orig_notification_id") }
-        meta msg_key = meta("user_id")
-        root.notification_event_id = uuid_v4()
-        root.notification_id = $db_id
-        root.user_id = meta("user_id").number()
-        root.alert_id = meta("alert_id").number()
-        root.alert_type_id = meta("alert_type_id").number()
-        root.listing_id = meta("listing_id").number()
-        root.channel = meta("channel")
-        root.event_status = if errored() { "FAILED" } else { "SENT" }
-        root.failure_reason = if errored() { {"string": error()} } else { null }
-        root.event_timestamp = (now().ts_unix_nano() / 1000).floor()
-        root.title = {"string": meta("title")}
-        root.message = {"string": meta("message")}
-    - schema_registry_encode:
-        url: ${SCHEMA_REGISTRY_URL}
-        subject: notification-status-events-value
-        avro_raw_json: true
+    - try:
+        - schema_registry_decode:
+            url: ${SCHEMA_REGISTRY_URL:http://localhost:18081}
+            avro:
+              raw_unions: true
+              preserve_logical_types: true
+
+        - mapping: |
+            map parse_int64 {
+              let v = this
+              root = if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" && $v.trim().re_match("^-?[0-9]+$") {
+                $v.trim().int64()
+              } else {
+                throw("invalid integer type: " + $v.type())
+              }
+            }
+
+            map parse_int32 {
+              let n = this.apply("parse_int64")
+              root = if $n >= -2147483648 && $n <= 2147483647 {
+                $n
+              } else {
+                throw("int32 out of range: " + $n.string())
+              }
+            }
+
+            map parse_timestamp_micros {
+              let v = this
+              root = if $v.type() == "timestamp" {
+                $v.ts_unix_micro()
+              } else if $v.type() == "number" {
+                $v.int64()
+              } else if $v.type() == "string" {
+                $v.trim().ts_unix_micro()
+              } else {
+                throw("invalid timestamp-micros type: " + $v.type())
+              }
+            }
+
+            let src_event_id = if this.event_id != null && this.event_id.string().trim() != "" {
+              this.event_id.string().trim()
+            } else {
+              throw("missing required field: event_id")
+            }
+
+            let notif_id_str = if this.notification_id != null && this.notification_id.string().trim().re_match("^[0-9]+$") {
+              this.notification_id.string().trim()
+            } else {
+              throw("invalid or non-numeric notification_id")
+            }
+            let notification_id = $notif_id_str.int64()
+            let notif_id_ok = if $notification_id > 0 {
+              true
+            } else {
+              throw("notification_id must be a positive BIGINT")
+            }
+
+            let user_id = if this.user_id != null {
+              this.user_id.apply("parse_int64")
+            } else {
+              throw("missing required field: user_id")
+            }
+            let alert_id = if this.alert_id != null {
+              this.alert_id.apply("parse_int64")
+            } else {
+              throw("missing required field: alert_id")
+            }
+            let alert_type_id = if this.alert_type_id != null {
+              this.alert_type_id.apply("parse_int32")
+            } else {
+              throw("missing required field: alert_type_id")
+            }
+            let listing_id = if this.listing_id != null {
+              this.listing_id.apply("parse_int64")
+            } else {
+              throw("missing required field: listing_id")
+            }
+            let channel = if this.channel != null && this.channel.string().trim() != "" {
+              this.channel.string().trim()
+            } else {
+              throw("missing required field: channel")
+            }
+            let title = if this.title != null && this.title.string().trim() != "" {
+              this.title.string()
+            } else {
+              throw("missing required field: title")
+            }
+            let message = if this.message != null && this.message.string().trim() != "" {
+              this.message.string()
+            } else {
+              throw("missing required field: message")
+            }
+            let _validated_ts = if this.event_timestamp != null {
+              this.event_timestamp.apply("parse_timestamp_micros")
+            } else {
+              throw("missing required field: event_timestamp")
+            }
+
+            meta src_event_id = $src_event_id
+            meta notification_id = $notification_id.string()
+            meta user_id = $user_id.string()
+            meta alert_id = $alert_id.string()
+            meta alert_type_id = $alert_type_id.string()
+            meta listing_id = $listing_id.string()
+            meta channel = $channel
+            meta title = $title
+            meta message = $message
+            meta msg_key = $user_id.string()
+
+            root = this
+
+        - sql_raw:
+            driver: postgres
+            # TimeZone=UTC ensures consistent UTC timestamps on every pooled connection.
+            dsn: postgres://${PGUSER}:${PGPASSWORD}@${PGHOST:localhost}:${PGPORT:5432}/${PGDATABASE:SmartProcure}?sslmode=${PGSSLMODE:disable}&TimeZone=UTC
+            query: |
+              WITH incoming AS (
+                SELECT
+                  $1::bigint  AS notification_id,
+                  $2::bigint  AS user_id,
+                  $3::bigint  AS alert_id,
+                  $4::integer AS alert_type_id,
+                  $5::bigint  AS listing_id,
+                  $6::text    AS channel,
+                  $7::text    AS title,
+                  $8::text    AS message
+              ),
+              inserted AS (
+                INSERT INTO user_notifications (
+                  notification_id,
+                  user_id,
+                  alert_id,
+                  listing_id,
+                  alert_type_id,
+                  title,
+                  message,
+                  channel,
+                  is_read,
+                  created_at
+                )
+                SELECT
+                  i.notification_id,
+                  i.user_id,
+                  i.alert_id,
+                  i.listing_id,
+                  i.alert_type_id,
+                  i.title,
+                  i.message,
+                  i.channel,
+                  false,
+                  NOW()
+                FROM incoming i
+                ON CONFLICT (notification_id) DO NOTHING
+                RETURNING
+                  notification_id,
+                  user_id,
+                  alert_id,
+                  alert_type_id,
+                  listing_id,
+                  channel,
+                  title,
+                  message,
+                  (EXTRACT(EPOCH FROM created_at)::numeric * 1000000)::bigint AS created_at_us
+              ),
+              existing AS (
+                SELECT
+                  un.notification_id,
+                  un.user_id,
+                  un.alert_id,
+                  un.alert_type_id,
+                  un.listing_id,
+                  un.channel,
+                  un.title,
+                  un.message,
+                  (EXTRACT(EPOCH FROM un.created_at)::numeric * 1000000)::bigint AS created_at_us
+                FROM user_notifications un
+                JOIN incoming i
+                  ON un.notification_id = i.notification_id
+                WHERE NOT EXISTS (SELECT 1 FROM inserted)
+              )
+              SELECT
+                CASE
+                  WHEN ins.notification_id IS NOT NULL THEN 'inserted'
+                  WHEN ex.notification_id IS NOT NULL
+                    AND ex.user_id IS NOT DISTINCT FROM i.user_id
+                    AND ex.alert_id IS NOT DISTINCT FROM i.alert_id
+                    AND ex.alert_type_id IS NOT DISTINCT FROM i.alert_type_id
+                    AND ex.listing_id IS NOT DISTINCT FROM i.listing_id
+                    AND ex.channel IS NOT DISTINCT FROM i.channel
+                    AND ex.title IS NOT DISTINCT FROM i.title
+                    AND ex.message IS NOT DISTINCT FROM i.message
+                  THEN 'duplicate_match'
+                  WHEN ex.notification_id IS NOT NULL THEN 'conflict'
+                  ELSE 'missing_after_insert'
+                END AS db_outcome,
+                COALESCE(ins.notification_id, ex.notification_id)::text AS notification_id,
+                COALESCE(ins.user_id, ex.user_id) AS user_id,
+                COALESCE(ins.alert_id, ex.alert_id) AS alert_id,
+                COALESCE(ins.alert_type_id, ex.alert_type_id) AS alert_type_id,
+                COALESCE(ins.listing_id, ex.listing_id) AS listing_id,
+                COALESCE(ins.channel, ex.channel) AS channel,
+                COALESCE(ins.title, ex.title) AS title,
+                COALESCE(ins.message, ex.message) AS message,
+                COALESCE(ins.created_at_us, ex.created_at_us) AS created_at_us
+              FROM incoming i
+              LEFT JOIN inserted ins ON ins.notification_id = i.notification_id
+              LEFT JOIN existing ex ON ex.notification_id = i.notification_id;
+            args_mapping: |
+              root = [
+                meta("notification_id").int64(),
+                meta("user_id").int64(),
+                meta("alert_id").int64(),
+                meta("alert_type_id").int64(),
+                meta("listing_id").int64(),
+                meta("channel"),
+                meta("title"),
+                meta("message")
+              ]
+
+        - switch:
+            - check: '!errored() && this.type() == "array" && this.length() == 1'
+              processors:
+                - mapping: |
+                    let row = this.index(0)
+                    let outcome = $row.db_outcome.or("").string()
+                    meta db_outcome = $outcome
+                    root = $row
+
+                - switch:
+                    - check: '!errored() && (meta("db_outcome") == "inserted" || meta("db_outcome") == "duplicate_match")'
+                      processors:
+                        - mapping: |
+                            let notification_id = if this.notification_id != null && this.notification_id.string().re_match("^[0-9]+$") {
+                              this.notification_id.string()
+                            } else {
+                              throw("missing or invalid persisted notification_id")
+                            }
+                            let user_id = this.user_id.int64()
+                            let alert_id = this.alert_id.int64()
+                            let alert_type_id = this.alert_type_id.int64()
+                            let listing_id = this.listing_id.int64()
+                            let channel = this.channel.string()
+                            let title = if this.title != null { this.title.string() } else { null }
+                            let message = if this.message != null { this.message.string() } else { null }
+                            let created_at_us = if this.created_at_us != null {
+                              this.created_at_us.int64()
+                            } else {
+                              throw("missing persisted created_at_us")
+                            }
+
+                            let notification_event_id = (
+                              "notification-status|" +
+                              $notification_id + "|" +
+                              "SENT"
+                            ).hash("sha256").encode("hex")
+
+                            meta notification_event_id = $notification_event_id
+                            meta msg_key = $user_id.string()
+
+                            root = {
+                              "notification_event_id": $notification_event_id,
+                              "notification_id": $notification_id,
+                              "user_id": $user_id,
+                              "alert_id": $alert_id,
+                              "alert_type_id": $alert_type_id,
+                              "listing_id": $listing_id,
+                              "channel": $channel,
+                              "event_status": "SENT",
+                              "failure_reason": null,
+                              "event_timestamp": $created_at_us,
+                              "title": $title,
+                              "message": $message
+                            }
+
+                        - schema_registry_encode:
+                            url: ${SCHEMA_REGISTRY_URL:http://localhost:18081}
+                            subject: notification-status-events-value
+                            avro:
+                              raw_json: true
+                              input_encoding: native
+
+                    - check: '!errored() && meta("db_outcome") == "conflict"'
+                      processors:
+                        - mapping: 'root = throw("notification_id payload conflict for notification_id=" + meta("notification_id").or(""))'
+
+                    - check: '!errored()'
+                      processors:
+                        - mapping: 'root = throw("unexpected notification db_outcome: " + meta("db_outcome").or(""))'
+
+            - check: '!errored()'
+              processors:
+                - mapping: 'root = throw("expected exactly 1 row from notification insert SQL query")'
 
 output:
   switch:
     cases:
       - check: "!errored()"
         output:
-          kafka:
-            addresses:
-              - ${REDPANDA_BROKERS}
+          kafka_franz:
+            seed_brokers:
+              - ${REDPANDA_BROKERS:localhost:19092,localhost:29092,localhost:39092}
             topic: notification-status-events
             key: ${! meta("msg_key") }
+            acks: all
+            idempotent_write: true
       - output:
-          kafka:
-            addresses:
-              - ${REDPANDA_BROKERS}
-            topic: user-notification-events-dlq
+          reject: '${! error().or("notification delivery failed") }'
+          processors:
+            - log:
+                level: ERROR
+                message: 'Notification delivery failed src_event_id=${! meta("src_event_id").or("") } notification_id=${! meta("notification_id").or("") } db_outcome=${! meta("db_outcome").or("") } error=${! error().or("unknown") }'
