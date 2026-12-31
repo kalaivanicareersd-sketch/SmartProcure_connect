@@ -1,6 +1,6 @@
 http:
   enabled: true
-  address: 127.0.0.1:4115
+  address: ${ADMIN_HTTP_ADDRESS:127.0.0.1:4115}
 
 input:
   kafka_franz:
