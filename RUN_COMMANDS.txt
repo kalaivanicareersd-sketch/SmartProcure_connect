@@ -1,12 +1,34 @@
-SmartProcure Connect — Manual Run Commands
-=========================================
+SmartProcure Connect — Reproducible Run Commands
+===============================================
 
-1. Start Docker Infrastructure (Redis + Redpanda Cluster + Console)
--------------------------------------------------------------------
+Prerequisites
+-------------
+- Linux host with Docker Engine + Docker Compose v2 (required for host networking
+  used by platform-1..8 and poll-8-platforms).
+- External Docker network `grocery-lakehouse` running with:
+  - grocery-minio (S3 endpoint, bucket `grocery-warehouse`)
+  - grocery-iceberg-rest (`http://grocery-iceberg-rest:8181` internal / `:8281` host)
+  - grocery-spark
+- PostgreSQL `SmartProcure` database accessible from both host and `grocery-lakehouse`
+  (authorized in `pg_hba.conf`), with dedicated credentials for:
+  - PRICE_SYNC_PGUSER / PRICE_SYNC_PGPASSWORD
+  - ALERT_EVAL_PGUSER / ALERT_EVAL_PGPASSWORD
+  - NOTIF_DELIVERY_PGUSER / NOTIF_DELIVERY_PGPASSWORD
+- Never commit `.env` or `.env.*` files. Start from `.env.example`:
+  cp .env.example .env
+  # Edit .env with your local PG*, MINIO_ROOT_*, and pipeline credentials.
+  # Override REDPANDA_*_EXTERNAL_PORT only if host ports conflict.
+
+
+1. Validate Compose & Start Core Infrastructure (Redis + Redpanda + Console)
+----------------------------------------------------------------------------
 cd /home/aximsoft/SmartProcure_connect
-docker start smartprocure-redis
-docker compose up -d redpanda-0 redpanda-1 redpanda-2 console redpanda-init
+docker compose config --quiet
+docker compose --profile polling config --quiet
+
+docker compose up -d redis redpanda-0 redpanda-1 redpanda-2 console redpanda-init
 docker exec redpanda-0 rpk cluster health
+docker exec redpanda-0 rpk cluster license info
 
 
 2. One-Time Setup: Create Topics & Register Avro Schemas (REQUIRED BEFORE STEP 4)
@@ -15,67 +37,66 @@ cd /home/aximsoft/SmartProcure_connect
 ./setup_redpanda.sh
 
 
-3. Start the 8 Platform HTTP Servers (Ports 8001–8008)
-------------------------------------------------------
-Run each in a separate terminal (or background with `&`):
+3. (Upgrades Only) Migrate Existing Single-Key Redis State to Per-Product Keys
+------------------------------------------------------------------------------
+# Skip on a fresh empty Redis — servers seed per-product keys lazily on first request.
+# On an upgrade with existing `smartprocure:platform:<id>:products` keys:
 
+# Step 3A: Stop the eight supplier servers and back up Redis first
+docker compose stop \
+  platform-1-blinkit platform-2-zepto platform-3-swiggy-instamart \
+  platform-4-bigbasket platform-5-jiomart platform-6-amazon-fresh \
+  platform-7-flipkart-minutes platform-8-dmart-ready
+docker exec smartprocure-redis redis-cli SAVE
+docker cp smartprocure-redis:/data/dump.rdb /tmp/smartprocure-redis-backup-$(date +%Y%m%d).rdb
+
+# Step 3B: Dry-run, then apply using SET ... NX (preserves all prices/stock/timestamps
+# and never overwrites existing per-product keys or deletes original `:products` keys)
+python3 scripts/migrate_supplier_redis_keys.py
+python3 scripts/migrate_supplier_redis_keys.py --apply
+
+
+4. Start Consumer Pipelines FIRST, Then Suppliers & User-Events Ingestion
+-------------------------------------------------------------------------
 cd /home/aximsoft/SmartProcure_connect
-rpk connect run -e .env -r resources/redis.yaml servers/platform_1_blinkit.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_2_zepto.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_3_swiggy_instamart.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_4_bigbasket.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_5_jiomart.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_6_amazon_fresh.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_7_flipkart_minutes.yaml
-rpk connect run -e .env -r resources/redis.yaml servers/platform_8_dmart_ready.yaml
 
-
-4. Start Consumer Pipelines FIRST, Then Polling & Ingestion
------------------------------------------------------------
-cd /home/aximsoft/SmartProcure_connect
-
-# Step 4A: Start the 3 containerized consumer pipelines (ports 4113, 4115, 4116 on 127.0.0.1).
-# Set separate PRICE_SYNC_*, ALERT_EVAL_*, and NOTIF_DELIVERY_* credentials in .env first.
-# Requires Step 2 (topics & schemas) to have completed.
-# Do NOT run duplicate host instances of these three pipelines at the same time.
+# Step 4A: Start the 3 containerized consumer pipelines (127.0.0.1:4113, 4115, 4116).
+# Do NOT run duplicate host instances of these pipelines at the same time.
 docker compose up -d price-sync alert-evaluator notification-delivery
 
-# Step 4B: Wait until all three consumer pipelines report ready before polling.
+# Step 4B: Wait until all three report ready
 curl -sf http://127.0.0.1:4113/ready && echo " price-sync ready"
 curl -sf http://127.0.0.1:4115/ready && echo " alert-evaluator ready"
 curl -sf http://127.0.0.1:4116/ready && echo " notification-delivery ready"
 
-# Step 4C: Start host-run polling & ingestion pipelines ONLY after Step 4B succeeds (unchanged).
-rpk connect run -e .env -r resources/redis.yaml connect/poll_8_platforms.yaml
-rpk connect run -e .env connect/ingest_user_events.yaml
+# Step 4C: Start the 8 supplier servers (ports 8001-8008 / admin 4101-4108)
+# and user-events ingestion (port 8010 / admin 4111)
+docker compose up -d \
+  platform-1-blinkit platform-2-zepto platform-3-swiggy-instamart \
+  platform-4-bigbasket platform-5-jiomart platform-6-amazon-fresh \
+  platform-7-flipkart-minutes platform-8-dmart-ready ingest-user-events
+
+# Direct host-run alternative (only if NOT running Compose supplier services):
+# rpk connect run -e .env -r resources/redis.yaml servers/platform_1_blinkit.yaml
+# rpk connect run -e .env connect/ingest_user_events.yaml
 
 
-5. Quick Verification Commands
-------------------------------
-# Test Blinkit server for pincode_id=1 & product_id=1
-curl -s "http://127.0.0.1:8001/?pincode_id=1&product_id=1"
+5. Live Polling (Opt-In via Compose Profile)
+--------------------------------------------
+# Starts poll-8-platforms (host networking, admin port 4110).
+# Intervals: p1=5m, p2=6m, p3=7m, p4=8m, p5=9m, p6=10m, p7=11m, p8=12m.
+# Cooldown TTL is 270s so Blinkit (5m) clears cooldown before each next trigger.
+docker compose --profile polling up -d --no-deps poll-8-platforms
+curl -sf http://127.0.0.1:4110/ready && echo " poll-8-platforms ready"
 
-# Check containerized Connect pipeline status & readiness endpoints
-docker compose ps price-sync alert-evaluator notification-delivery
-curl -sf http://127.0.0.1:4113/ready && echo " price-sync ready"
-curl -sf http://127.0.0.1:4115/ready && echo " alert-evaluator ready"
-curl -sf http://127.0.0.1:4116/ready && echo " notification-delivery ready"
-
-# Check Redis cached keys & memory (used by preserved platform simulators)
-docker exec smartprocure-redis redis-cli keys "smartprocure:*"
-docker exec smartprocure-redis redis-cli info memory | grep used_memory_human
-
-# Test User Events ingestion
-curl -s -X POST http://127.0.0.1:8010/events -H "Content-Type: application/json" -d '{"user_id":1,"event_type":"PRODUCT_VIEW","listing_id":10}'
-
-# Query Iceberg tables in Spark
-docker exec -it grocery-spark spark-sql --conf spark.sql.catalogImplementation=in-memory -e "SHOW TABLES IN grocery.redpanda;"
+# Stop polling gracefully
+docker compose --profile polling stop poll-8-platforms
 
 
-6. Backfill 90-Day History from /home/aximsoft/smartprocure
--------------------------------------------------------------
-# Step A: Generate 90-day Parquet files in /home/aximsoft/smartprocure (if not already generated)
-cd /home/aximsoft/smartprocure
+6. Historical 90-Day Backfill (Optional)
+----------------------------------------
+# Step A: Generate 90-day Parquet files in ~/SmartProcure (if not already generated)
+cd ~/SmartProcure
 python history/generate_all_history.py
 python suppliers/update_listing_availability.py
 python history/generate_customer_history.py
@@ -84,9 +105,64 @@ python history/generate_user_events.py
 python history/generate_historical_activity.py
 python iceberg/generate_notification_history.py
 
-# Step B: Stream 90-day Parquet files into Iceberg-enabled Redpanda topics
+# Step B: Stream Parquet files into Iceberg-enabled Redpanda topics
+# Note: Use a dedicated fresh consumer group with PRICE_SYNC_START_OFFSET=latest
+# before starting live polling so historical observations are not replayed.
 cd /home/aximsoft/SmartProcure_connect
-export HISTORY_DIR=$(/home/aximsoft/smartprocure/venv/bin/python -c "import sys; sys.path.insert(0, '/home/aximsoft/smartprocure'); from core.history_paths import get_history_folder; print(get_history_folder())")
+export HISTORY_DIR=$(~/SmartProcure/venv/bin/python -c "import sys; sys.path.insert(0, '/home/aximsoft/SmartProcure'); from core.history_paths import get_history_folder; print(get_history_folder())")
 rpk connect run -e .env backfill/backfill_product_observations.yaml
 rpk connect run -e .env backfill/backfill_user_events.yaml
 rpk connect run -e .env backfill/backfill_notification_status_events.yaml
+
+
+7. Verification & Monitoring Commands
+-------------------------------------
+# Service status & health
+docker compose ps
+
+# Supplier test (Blinkit, product_id=1, pincode_id=1)
+curl -s "http://127.0.0.1:8001/?pincode_id=1&product_id=1"
+
+# Readiness endpoints (suppliers 4101-4108, poll 4110, user-events 4111, core 4113/4115/4116)
+for p in 4101 4102 4103 4104 4105 4106 4107 4108 4111 4113 4115 4116; do
+  curl -sf "http://127.0.0.1:${p}/ready" >/dev/null && echo "port ${p}: OK" || echo "port ${p}: FAIL"
+done
+
+# Consumer group lag
+docker exec redpanda-0 rpk group describe \
+  smartprocure-postgres-price-sync-live-20261230 \
+  smartprocure-alert-evaluator \
+  smartprocure-notification-delivery \
+  --brokers redpanda-0:9092
+
+# DLQ topic counts
+docker exec redpanda-0 rpk topic describe normalization-sku-dlq user-notification-events-dlq -p --brokers redpanda-0:9092
+
+# Redis key count, persistence & memory
+docker exec smartprocure-redis redis-cli DBSIZE
+docker exec smartprocure-redis redis-cli INFO persistence | grep -E "aof_enabled|aof_last_write_status|rdb_last_bgsave_status"
+docker exec smartprocure-redis redis-cli INFO memory | grep used_memory_human
+
+# User Events ingestion smoke test (returns HTTP 202 {"status":"accepted"})
+curl -s -X POST http://127.0.0.1:8010/events \
+  -H "Content-Type: application/json" \
+  -d '{"event_id":"smoke-test-001","user_id":1,"event_type":"PRODUCT_VIEW","listing_id":1}'
+
+# Query Iceberg tables in Spark
+docker exec -it grocery-spark spark-sql \
+  --conf spark.sql.catalogImplementation=in-memory \
+  -e "SHOW TABLES IN grocery.redpanda;"
+
+
+8. Known Notes & Licensing
+--------------------------
+- Redpanda Iceberg-enabled topics (`datalake_iceberg`) use Redpanda Enterprise features
+  under the built-in 30-day evaluation trial (`rpk cluster license info`; expires
+  Jan 29 2027 on the current cluster). Production use requires a Redpanda Enterprise license.
+- Editing YAML files under `connect/` or `servers/` requires recreating/restarting the
+  affected Compose container (no hot-reload).
+- Supplier simulators seed random initial prices (50.00-400.00, +/-25% bounds) and stock
+  (30-200) on cache miss, and map availability_status_id solely from simulated stock
+  (<=0 -> 3, <=10 -> 2, >10 -> 1).
+- Always keep `.env*` files, Redis `dump.rdb` backups, logs, and scratch benchmark files
+  outside Git commits.
