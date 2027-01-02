@@ -1,4 +1,26 @@
 
+x-supplier-server: &supplier-server
+  image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:latest}
+  network_mode: host
+  depends_on:
+    redis:
+      condition: service_healthy
+  environment:
+    REDIS_HOST: ${REDIS_HOST:-127.0.0.1}
+    REDIS_PORT: ${REDIS_PORT:-6379}
+    REDIS_DB: ${REDIS_DB:-0}
+    PGHOST: ${PGHOST:-localhost}
+    PGPORT: ${PGPORT:-5432}
+    PGDATABASE: ${PGDATABASE:-SmartProcure}
+    PGUSER: ${SUPPLIER_PGUSER:-${PGUSER:-postgres}}
+    PGPASSWORD: ${SUPPLIER_PGPASSWORD:-${PGPASSWORD:-}}
+  command:
+    - run
+    - -r
+    - /configs/resources/redis.yaml
+    - /configs/server.yaml
+  restart: unless-stopped
+
 services:
 
   # ==========================
@@ -371,6 +393,232 @@ services:
           iceberg_enabled=true
     restart: "no"
 
+  # ==========================
+  # Redis (Supplier Simulators & Polling Cooldown Cache)
+  # ==========================
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    container_name: smartprocure-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # ==========================
+  # 8 Supplier Connect Servers (Host Networking, Ports 8001-8008 / Admin 4101-4108)
+  # ==========================
+  platform-1-blinkit:
+    <<: *supplier-server
+    container_name: smartprocure-platform-1-blinkit
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_1_blinkit.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4101/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-2-zepto:
+    <<: *supplier-server
+    container_name: smartprocure-platform-2-zepto
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_2_zepto.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4102/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-3-swiggy-instamart:
+    <<: *supplier-server
+    container_name: smartprocure-platform-3-swiggy-instamart
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_3_swiggy_instamart.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4103/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-4-bigbasket:
+    <<: *supplier-server
+    container_name: smartprocure-platform-4-bigbasket
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_4_bigbasket.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4104/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-5-jiomart:
+    <<: *supplier-server
+    container_name: smartprocure-platform-5-jiomart
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_5_jiomart.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4105/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-6-amazon-fresh:
+    <<: *supplier-server
+    container_name: smartprocure-platform-6-amazon-fresh
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_6_amazon_fresh.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4106/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-7-flipkart-minutes:
+    <<: *supplier-server
+    container_name: smartprocure-platform-7-flipkart-minutes
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_7_flipkart_minutes.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4107/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  platform-8-dmart-ready:
+    <<: *supplier-server
+    container_name: smartprocure-platform-8-dmart-ready
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./servers/platform_8_dmart_ready.yaml:/configs/server.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4108/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ==========================
+  # Supplier Polling Pipeline (Opt-in via --profile polling, Host Networking, Admin Port 4110)
+  # ==========================
+  poll-8-platforms:
+    profiles:
+      - polling
+    image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:latest}
+    container_name: smartprocure-poll-8-platforms
+    network_mode: host
+    depends_on:
+      redis:
+        condition: service_healthy
+      redpanda-0:
+        condition: service_healthy
+      redpanda-1:
+        condition: service_started
+      redpanda-2:
+        condition: service_started
+      platform-1-blinkit:
+        condition: service_healthy
+      platform-2-zepto:
+        condition: service_healthy
+      platform-3-swiggy-instamart:
+        condition: service_healthy
+      platform-4-bigbasket:
+        condition: service_healthy
+      platform-5-jiomart:
+        condition: service_healthy
+      platform-6-amazon-fresh:
+        condition: service_healthy
+      platform-7-flipkart-minutes:
+        condition: service_healthy
+      platform-8-dmart-ready:
+        condition: service_healthy
+    environment:
+      REDIS_HOST: ${REDIS_HOST:-127.0.0.1}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_DB: ${REDIS_DB:-0}
+      PGHOST: ${PGHOST:-localhost}
+      PGPORT: ${PGPORT:-5432}
+      PGDATABASE: ${PGDATABASE:-SmartProcure}
+      PGUSER: ${POLL_PGUSER:-${PGUSER:-postgres}}
+      PGPASSWORD: ${POLL_PGPASSWORD:-${PGPASSWORD:-}}
+      REDPANDA_BROKERS: ${REDPANDA_BROKERS:-localhost:19092,localhost:29092,localhost:39092}
+      SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL:-http://localhost:18081}
+      ADMIN_HTTP_ADDRESS: ${POLL_ADMIN_HTTP_ADDRESS:-127.0.0.1:4110}
+    volumes:
+      - ./resources/redis.yaml:/configs/resources/redis.yaml:ro
+      - ./connect/poll_8_platforms.yaml:/configs/poll_8_platforms.yaml:ro
+    command:
+      - run
+      - -r
+      - /configs/resources/redis.yaml
+      - /configs/poll_8_platforms.yaml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4110/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  # ==========================
+  # User Events Ingestion Pipeline (HTTP Port 8010 / Admin Port 4111)
+  # ==========================
+  ingest-user-events:
+    image: ${CONNECT_IMAGE:-docker.redpanda.com/redpandadata/connect:latest}
+    container_name: smartprocure-ingest-user-events
+    depends_on:
+      redpanda-0:
+        condition: service_healthy
+      redpanda-1:
+        condition: service_started
+      redpanda-2:
+        condition: service_started
+    environment:
+      REDPANDA_BROKERS: ${INTERNAL_REDPANDA_BROKERS:-redpanda-0:9092,redpanda-1:9092,redpanda-2:9092}
+      SCHEMA_REGISTRY_URL: ${INTERNAL_SCHEMA_REGISTRY_URL:-http://redpanda-0:8081}
+      HTTP_ADDRESS: 0.0.0.0:8010
+      ADMIN_HTTP_ADDRESS: 0.0.0.0:4111
+    ports:
+      - "127.0.0.1:8010:8010"
+      - "127.0.0.1:4111:4111"
+    volumes:
+      - ./connect/ingest_user_events.yaml:/configs/ingest_user_events.yaml:ro
+    networks:
+      - default
+    command:
+      - run
+      - /configs/ingest_user_events.yaml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4111/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
 # ==========================
 # Networks & Persistent volumes
 # ==========================
@@ -383,3 +631,4 @@ volumes:
   redpanda-0-data:
   redpanda-1-data:
   redpanda-2-data:
+  redis-data:
