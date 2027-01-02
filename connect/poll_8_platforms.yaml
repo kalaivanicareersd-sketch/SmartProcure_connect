@@ -73,7 +73,7 @@ pipeline:
                       operator: set
                       key: ${! meta("cooldown_key") }
                       value: "1"
-                      ttl: 300s
+                      ttl: 270s
             - http:
                 url: http://127.0.0.1:${! meta("port") }/?product_id=${! meta("product_id") }
                 verb: GET
